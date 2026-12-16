@@ -31,16 +31,16 @@
     "pack:dry": "npm pack --dry-run -w @joinmarka/newegg -w @joinmarka/newegg-mcp"
   },
   "devDependencies": {
-    "@types/node": "^22.15.0",
+    "@types/node": "^22.20.8",
     "@vitest/coverage-v8": "^4.1.11",
-    "eslint": "^10.13.0",
-    "eslint-config-prettier": "^10.1.8",
-    "knip": "6.42.0",
-    "prettier": "^3.9.5",
-    "tsx": "^4.23.0",
+    "eslint": "^10.17.0",
+    "eslint-config-prettier": "^10.2.0",
+    "knip": "6.55.0",
+    "prettier": "^3.10.2",
+    "tsx": "^4.23.16",
     "typedoc": "^0.28.20",
     "typescript": "~6.0.3",
-    "typescript-eslint": "^8.63.0",
+    "typescript-eslint": "^8.75.0",
     "vitest": "^4.1.11"
   }
 }
