@@ -2,15 +2,23 @@ import { randomUUID } from "node:crypto";
 import type {
   CreateListingInputOrNormalized,
   FeedSubmission,
+  InventoryApi,
   ListingCreatePreview,
   ListingsApi,
+  OfferUpdate,
+  OfferUpdatePreview,
+  OfferUpdateResult,
+  PreviewUpdateOffersOptions,
+  PricingApi,
   RequestOptions,
+  UpdateOffersOptions,
 } from "../types.js";
 import type { NeweggHttpClient } from "../client/http.js";
 import { chunk } from "../util.js";
 import { SUBMIT_FEED_PATH, submitLedgeredFeedChunk } from "../feeds/submit-core.js";
 import { buildExistingItemEnvelope } from "./envelope.js";
 import { normalizeCreateListings } from "./validate.js";
+import { OfferUpdater } from "./update-offers.js";
 import type { NormalizedCreateListing } from "../types.js";
 import {
   EXISTING_ITEM_QUERY_FLAG,
@@ -31,9 +39,25 @@ function activationWarnings(items: NormalizedCreateListing[]): string[] {
 /** Existing-item listing creation over the ITEM_DATA&v2 feed (contracts §13). WRITE. */
 export class ListingsApiImpl implements ListingsApi {
   readonly #http: NeweggHttpClient;
+  readonly #offers: OfferUpdater;
 
-  constructor(http: NeweggHttpClient) {
+  constructor(http: NeweggHttpClient, inventory: InventoryApi, pricing: PricingApi) {
     this.#http = http;
+    this.#offers = new OfferUpdater(http, inventory, pricing);
+  }
+
+  previewUpdateOffers(
+    updates: OfferUpdate | OfferUpdate[],
+    options?: PreviewUpdateOffersOptions,
+  ): OfferUpdatePreview {
+    return this.#offers.preview(updates, options);
+  }
+
+  updateOffers(
+    updates: OfferUpdate | OfferUpdate[],
+    options?: UpdateOffersOptions,
+  ): Promise<OfferUpdateResult> {
+    return this.#offers.update(updates, options);
   }
 
   previewCreate(

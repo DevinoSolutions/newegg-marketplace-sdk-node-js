@@ -120,3 +120,27 @@ export const priceUpdateSchema = z
 export const submitInventoryFeedInputSchema = z.strictObject({
   items: z.array(inventoryUpdateSchema).min(1, "at least one item is required"),
 });
+
+/**
+ * One combined offer update (contracts §6.4): any of `active`, `quantity`, `sellingPrice`, at
+ * least one required. Quantity and price follow the same rules as the inventory and price writes.
+ */
+export const offerUpdateSchema = z
+  .strictObject({
+    identifier: itemIdentifierSchema,
+    active: z.boolean().optional(),
+    quantity: quantitySchema.optional(),
+    sellingPrice: sellingPriceSchema.optional(),
+    metadata: z.record(z.string(), z.string()).optional(),
+    // Tolerated and stripped like `inventoryUpdateSchema.inputIndex`, so previewUpdateOffers output
+    // round-trips into updateOffers; the authoritative index is re-derived.
+    inputIndex: z.number().int().optional(),
+  })
+  .refine(
+    (value) =>
+      value.active !== undefined ||
+      value.quantity !== undefined ||
+      value.sellingPrice !== undefined,
+    "at least one of active, quantity or sellingPrice is required",
+  )
+  .transform(({ inputIndex: _inputIndex, ...update }) => update);

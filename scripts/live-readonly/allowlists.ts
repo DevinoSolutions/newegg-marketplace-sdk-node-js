@@ -46,6 +46,9 @@ export const WRITE_METHOD_NAMES: ReadonlySet<string> = new Set([
   "removeItems",
   "create",
   "previewCreate",
+  // Combined Active + quantity + price offer update (contracts §6.4): a live file may never name it.
+  "updateOffers",
+  "previewUpdateOffers",
   "update",
   "previewUpdate",
   "submit",

@@ -214,6 +214,34 @@ export class NeweggApiError extends NeweggError {
   }
 }
 
+/**
+ * Newegg refused to (re)activate an offer because it was auto-deactivated for sitting out of
+ * stock (CT045: "automatically deactivated due to 3 days out of stock and cannot be reactivated
+ * with 0 inventory"). On Newegg.ca the `Active` flag and a positive `Inventory` must be sent in
+ * the SAME submission (`listings.updateOffers` does that); sending them in separate submissions
+ * trips this error. A {@link NeweggApiError} (`code: "api"`), never retryable.
+ */
+export class NeweggReactivationBlockedError extends NeweggApiError {
+  constructor(message: string, init: NeweggErrorInit = {}) {
+    super(message, { ...init, retryable: false });
+    this.name = "NeweggReactivationBlockedError";
+  }
+}
+
+/**
+ * Newegg refused a selling-price change because it is too large for the API (the price
+ * safeguard: CT104 / CT114, and `PDR-0016` as reported by the owner's tooling). Newegg rejects a
+ * change of roughly 20% or more through the API; the change has to be made in the Seller Portal
+ * (or in smaller steps). A {@link NeweggApiError} (`code: "api"`), never retryable: resending the
+ * same price cannot succeed.
+ */
+export class NeweggPriceChangeLimitError extends NeweggApiError {
+  constructor(message: string, init: NeweggErrorInit = {}) {
+    super(message, { ...init, retryable: false });
+    this.name = "NeweggPriceChangeLimitError";
+  }
+}
+
 export class NeweggFeedSubmissionError extends NeweggError {
   constructor(message: string, init: NeweggErrorInit = {}) {
     super("feed_submission", message, init);

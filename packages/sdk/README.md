@@ -145,6 +145,10 @@ tlsCa, tlsPinnedCertSha256 }` opts in to explicit FTPS (Newegg's certificate is 
   Newegg item number to Newegg item numbers), plus `submitLookup`, `lookupStatus`, `lookupResult`.
 - **`client.listings`** - `previewCreate` (offline) and **`create`** (write): add seller offers
   on EXISTING Newegg items through an `ITEM_DATA` feed. It never creates product records.
+  **`updateOffers`** (write; `previewUpdateOffers` is offline) sets `active`, `quantity` and `sellingPrice` of
+  existing offers in ONE submission, which Newegg.ca needs to reactivate an item that sat out of stock
+  (`CT045` -> `NeweggReactivationBlockedError`; a price change of ~20%+ -> `NeweggPriceChangeLimitError`).
+  Newegg.ca and Business only.
 - **`client.volumeDiscounts`** - reads `get`, `tryGet` (Get Volume Discount is a `PUT`, still a read);
   `previewUpdate` (offline) and **`update`** (write): set 1-3 quantity tiers per item through a
   `VOLUME_DISCOUNT_DATA` feed. Newegg.ca only for writes; an update replaces the item's whole discount.

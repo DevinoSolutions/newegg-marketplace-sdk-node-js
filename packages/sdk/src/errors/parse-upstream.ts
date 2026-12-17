@@ -7,7 +7,10 @@ import {
   NeweggAuthenticationError,
   NeweggAuthorizationError,
   type NeweggError,
+  type NeweggErrorInit,
+  NeweggPriceChangeLimitError,
   NeweggRateLimitError,
+  NeweggReactivationBlockedError,
 } from "./index.js";
 
 /** A single upstream error, normalized across Newegg's JSON/XML/plain-text shapes. */
@@ -116,6 +119,36 @@ function parseDf012RetryAfterMs(message: string | undefined, now: number): numbe
   return ms > 0 ? ms : 0;
 }
 
+/** CT045: auto-deactivated (3 days out of stock), cannot be reactivated with 0 inventory. */
+const REACTIVATION_BLOCKED_CODES: ReadonlySet<string> = new Set(["CT045"]);
+/**
+ * Price-change safeguard codes: CT104 (live-observed on Newegg.ca: a change of $20+ AND 20%+) and
+ * CT114 (live-observed: exactly 20%), plus `PDR-0016`, named by the owner's tooling for the same
+ * ">~20%" rejection but NOT observed by this repo on a Newegg response (contracts §6.3, ASSUMPTION).
+ */
+const PRICE_CHANGE_LIMIT_CODES: ReadonlySet<string> = new Set(["CT104", "CT114", "PDR-0016"]);
+
+/**
+ * The typed error for a Newegg error code that has one (CT045 -> {@link NeweggReactivationBlockedError};
+ * CT104 / CT114 / PDR-0016 -> {@link NeweggPriceChangeLimitError}), else undefined. Matching is on
+ * the exact code, case-insensitively and ignoring surrounding whitespace.
+ */
+export function typedErrorForCode(
+  code: string | undefined,
+  message: string,
+  init: NeweggErrorInit = {},
+): NeweggError | undefined {
+  const normalized = code?.trim().toUpperCase();
+  if (normalized === undefined) return undefined;
+  if (REACTIVATION_BLOCKED_CODES.has(normalized)) {
+    return new NeweggReactivationBlockedError(message, { ...init, neweggErrorCode: normalized });
+  }
+  if (PRICE_CHANGE_LIMIT_CODES.has(normalized)) {
+    return new NeweggPriceChangeLimitError(message, { ...init, neweggErrorCode: normalized });
+  }
+  return undefined;
+}
+
 interface UpstreamErrorContext {
   correlationId?: string;
   rateLimit?: RateLimitInfo;
@@ -198,6 +231,11 @@ export function parseUpstreamError(
       (code === "InternalError" ||
         lowerMessage.includes("please try again") ||
         lowerMessage.includes("currently unavailable")));
+  const typed = typedErrorForCode(code, `Newegg API request failed (HTTP ${status}, ${code}).`, {
+    ...base,
+    retryable: false,
+  });
+  if (typed) return typed;
   return new NeweggApiError(
     `Newegg API request failed (HTTP ${status}${code ? `, ${code}` : ""}).`,
     { ...base, retryable },
