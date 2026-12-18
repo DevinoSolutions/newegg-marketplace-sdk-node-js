@@ -853,6 +853,101 @@ describe("listings.updateOffers - rejection detection hardening", () => {
   });
 });
 
+describe("listings.updateOffers - rejection text outside a Code field", () => {
+  it.each([
+    [
+      "JSON Warnings string",
+      {
+        UpdateInventoryAndPriceResult: { Result: "1", Warnings: "CT114 price change exceeds 20%" },
+      },
+      NeweggPriceChangeLimitError,
+    ],
+    [
+      "JSON array of message strings",
+      { Result: "1", Messages: ["ok", "Error CT045: cannot be reactivated"] },
+      NeweggReactivationBlockedError,
+    ],
+    [
+      "XML <Message> without <Code>",
+      "<Result><Status>1</Status><Message>CT104 price change too large</Message></Result>",
+      NeweggPriceChangeLimitError,
+    ],
+  ] as Array<[string, unknown, new (...args: never[]) => Error]>)(
+    "%s is a typed failure, also with verify:false",
+    async (_label, body, errorClass) => {
+      const book = offerBook(
+        { "SKU-A1": { active: true, quantity: 1, price: 100 } },
+        { writeReply: () => ({ status: 200, body: body as never }) },
+      );
+      const { client } = makeClient("ca", book.routes);
+      const result = await client.listings.updateOffers(
+        { identifier: spn("SKU-A1"), sellingPrice: 150, quantity: 2 },
+        { verify: false },
+      );
+      expect(result.items[0]?.status).toBe("failed");
+      expect(result.items[0]?.error).toBeInstanceOf(errorClass);
+      expect(result.appliedItemCount).toBe(0);
+    },
+  );
+
+  it("an echoed SKU in identifier fields (JSON and XML) is still not a rejection", async () => {
+    const sku = "X-CT104-Y";
+    for (const body of [
+      { UpdateInventoryAndPriceResult: { Result: "1", SellerPartNumber: sku, Message: "Done" } },
+      `<Result><SellerPartNumber>${sku}</SellerPartNumber><Message>Done</Message></Result>`,
+      { Result: "1", Warnings: `Updated ${sku}` },
+    ]) {
+      const book = offerBook(
+        { [sku]: { active: true, quantity: 1, price: 100 } },
+        { writeReply: () => ({ status: 200, body: body as never }) },
+      );
+      const { client } = makeClient("ca", book.routes);
+      const result = await client.listings.updateOffers(
+        { identifier: spn(sku), quantity: 2 },
+        { verify: false },
+      );
+      expect(result.items[0]?.status).toBe("accepted");
+    }
+  });
+});
+
+describe("listings.updateOffers - caller abort during a feed submission", () => {
+  it("the chunk in flight is unknown, only chunks never started are not_sent", async () => {
+    const operationStore = new InMemoryOperationStore();
+    const controller = new AbortController();
+    let posts = 0;
+    const fetchWithAbort: typeof globalThis.fetch = () => {
+      posts++;
+      // The caller gives up while the first feed POST is on the wire.
+      controller.abort();
+      return Promise.reject(new DOMException("This operation was aborted", "AbortError"));
+    };
+    const { client } = makeClient("ca", [], { fetch: fetchWithAbort, operationStore });
+    // 10,001 records: chunk 0 holds 10,000 (in flight), chunk 1 holds the last one (never started).
+    const updates = Array.from({ length: 10_001 }, (_, i) => ({
+      identifier: spn(`SKU-${i}`),
+      quantity: 1,
+    }));
+    const error = await client.listings
+      .updateOffers(updates, { strategy: "feed", signal: controller.signal })
+      .catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(OfferUpdateAbortedError);
+    const partial = (error as OfferUpdateAbortedError).partialResult;
+    expect(posts).toBe(1);
+    const statuses = partial.items.map((item) => item.status);
+    expect(statuses.slice(0, 10_000).every((status) => status === "unknown")).toBe(true);
+    expect(statuses[10_000]).toBe("not_sent");
+    expect(partial).toMatchObject({
+      appliedItemCount: 0,
+      feedPendingItemCount: 0,
+      unresolvedItemCount: 10_000,
+      notSentItemCount: 1,
+    });
+    expect(partial.items[0]?.route).toBe("feed");
+    expect(partial.items[0]?.message).toContain("feeds.getStatus");
+  });
+});
+
 describe("listings.updateOffers - caller abort mid-batch", () => {
   it("throws OfferUpdateAbortedError carrying the outcomes of writes that already landed", async () => {
     const book = offerBook({

@@ -42,6 +42,8 @@ import {
 } from "./offers.js";
 
 interface FeedSink {
+  /** The chunk whose POST is in flight right now (cleared once it is answered). */
+  inFlight?: NormalizedOfferUpdate[];
   items: OfferUpdateOutcome[];
   feedJobs: FeedJobSummary[];
   rateLimit?: RateLimitInfo;
@@ -162,6 +164,20 @@ export class OfferUpdater {
     } catch (err) {
       if (!isAbortError(err)) throw err;
       aborted = err;
+      // The aborted chunk's POST may already have reached Newegg: its records are unknown, not
+      // unsent (resending them blindly could double-submit). Only chunks never started are not_sent.
+      for (const update of sink.inFlight ?? []) {
+        sink.items.push({
+          inputIndex: update.inputIndex,
+          identifier: update.identifier,
+          route: "feed",
+          status: "unknown",
+          requested: requestedFields(update),
+          message:
+            "The call was aborted while this offer's feed was being submitted; the feed may or " +
+            "may not have reached Newegg. Check feeds.getStatus before resubmitting.",
+        });
+      }
     }
 
     if (aborted === undefined) {
@@ -285,6 +301,7 @@ export class OfferUpdater {
     for (let chunkIndex = 0; chunkIndex < parts.length; chunkIndex++) {
       const part = parts[chunkIndex] ?? [];
       const bodyText = JSON.stringify(this.#envelopes(part)[0]);
+      sink.inFlight = part;
       // The ledgered submit applies ADR 0004: only provably-unsent failures are retried, an
       // ambiguous one throws IndeterminateFeedSubmissionError carrying the payload hash.
       const { job, rateLimit: chunkRate } = await submitLedgeredFeedChunk({
@@ -297,6 +314,7 @@ export class OfferUpdater {
         correlationId,
         options,
       });
+      sink.inFlight = undefined;
       sink.feedJobs.push({
         requestId: job.requestId,
         status: job.status,

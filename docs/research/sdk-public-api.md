@@ -2436,8 +2436,8 @@ export interface OfferUpdateResult {
 //     updateOffers), not only updateOffers.
 //   OfferUpdateAbortedError (code "offer_update_aborted") — the caller aborted updateOffers part-way.
 //     Writes that already landed are not undone, so `partialResult: OfferUpdateResult` carries every
-//     item: finished items keep their status, the item(s) in flight are "unknown" (re-read them), items
-//     never sent are "not_sent"; `cause` is the original abort.
+//     item: finished items keep their status, the item(s) in flight are "unknown" (re-read them; for a feed, the whole chunk being POSTed: check
+//     feeds.getStatus), items never started are "not_sent" (safe to resend); `cause` is the original abort.
 // A feed submission follows ADR 0004: an ambiguous failure throws IndeterminateFeedSubmissionError
 // (payloadHash, correlationId, marketplace); an identical resubmission is refused by the OperationStore.
 
@@ -3152,7 +3152,7 @@ export interface ShippingLabelsApi {
     while activating, contracts §6.2). CT045 and the ~20% price safeguard (CT104 / CT114 / PDR-0016) surface as
     `NeweggReactivationBlockedError` / `NeweggPriceChangeLimitError` on the failed item (never swallowed, never
     retried); a typed code inside a 2xx body is treated the same, whatever its shape (JSON `Code` /
-    `ErrorCode` field, XML `<Code>`, or a standalone token in a plain-text body; an echoed SKU that merely
+    `ErrorCode` field, XML `<Code>`, or a standalone token in a message-like string / XML text node / plain-text body; an echoed SKU that merely
     contains a code is not a rejection), also with `verify: false`. `parseUpstreamError` scans every entry
     of a multi-entry error body, not just the first. A feed record that was only submitted is counted in
     `feedPendingItemCount`, never in `appliedItemCount`. If the caller aborts mid-batch the call throws

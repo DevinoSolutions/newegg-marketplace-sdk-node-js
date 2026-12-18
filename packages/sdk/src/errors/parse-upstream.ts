@@ -248,32 +248,57 @@ export function parseUpstreamError(
 
 const TYPED_CODE_IN_TEXT = /(?<![A-Za-z0-9-])(CT045|CT104|CT114|PDR-0016)(?![A-Za-z0-9-])/gi;
 const CODE_KEYS: ReadonlySet<string> = new Set(["code", "errorcode"]);
+/** Fields that echo the request or name an item: never read for a rejection code. */
+const IDENTIFIER_KEY =
+  /sku|partnumber|itemnumber|item_?id|upc|identifier|^value$|^type$|^id$|number$/i;
 
-function collectJsonCodes(value: unknown, out: string[], depth: number): void {
+function textCodes(text: string): string[] {
+  return [...text.matchAll(TYPED_CODE_IN_TEXT)].map((match) => match[1] ?? "");
+}
+
+function collectJsonCodes(value: unknown, out: string[], depth: number, key: string): void {
   if (depth > 8) return;
+  if (typeof value === "string") {
+    // A message-like string (Warnings, Message, Description, ...): look for a standalone code.
+    if (!IDENTIFIER_KEY.test(key)) out.push(...textCodes(value));
+    return;
+  }
   if (Array.isArray(value)) {
-    for (const item of value) collectJsonCodes(item, out, depth + 1);
+    for (const item of value) collectJsonCodes(item, out, depth + 1, key);
     return;
   }
   if (!isRecord(value)) return;
-  for (const [key, child] of Object.entries(value)) {
+  for (const [childKey, child] of Object.entries(value)) {
     if (
-      CODE_KEYS.has(key.toLowerCase()) &&
+      CODE_KEYS.has(childKey.toLowerCase()) &&
       (typeof child === "string" || typeof child === "number")
     ) {
       out.push(String(child));
     } else {
-      collectJsonCodes(child, out, depth + 1);
+      collectJsonCodes(child, out, depth + 1, childKey);
     }
+  }
+}
+
+function collectXmlCodes(text: string, out: string[]): void {
+  for (const entry of parseXmlErrors(text)) {
+    if (entry.code !== undefined) out.push(entry.code);
+  }
+  // Text nodes of every other element (<Message>, <Warning>, ...), except identifier elements.
+  for (const node of text.matchAll(/<([A-Za-z][\w.-]*)(?:\s[^>]*)?>([^<]+)<\/\1>/g)) {
+    const name = node[1] ?? "";
+    if (name.toLowerCase() === "code" || IDENTIFIER_KEY.test(name)) continue;
+    out.push(...textCodes(decodeXmlEntities(node[2] ?? "")));
   }
 }
 
 /**
  * The typed error for a typed Newegg code (CT045, CT104, CT114, PDR-0016) reported inside ANY
  * response body (typically a 2xx that carries a partial rejection): JSON object/array, XML or
- * plain text. The code is read from the body's error fields only, never from arbitrary values: a
- * JSON `Code` / `ErrorCode` property at any depth, an XML `<Code>` element, or, for a body that is
- * plain text, a standalone token (so an echoed SKU such as `X-CT104-Y` is not a rejection).
+ * plain text. Read: a JSON `Code` / `ErrorCode` property at any depth, an XML `<Code>` element,
+ * and a standalone token in a message-like text (a JSON string value or XML text node, or the whole
+ * plain-text body). Identifier fields (SellerPartNumber, NeweggItemNumber, SKU, UPC, Value, ...) are
+ * skipped and the token must stand alone, so an echoed SKU such as `X-CT104-Y` is not a rejection.
  */
 export function typedErrorInBody(
   bodyText: string | undefined,
@@ -282,22 +307,20 @@ export function typedErrorInBody(
 ): NeweggError | undefined {
   const text = (bodyText ?? "").trim();
   if (text === "") return undefined;
-  let codes: string[] = [];
+  const codes: string[] = [];
   let structured = false;
   if (text.startsWith("{") || text.startsWith("[")) {
     try {
-      collectJsonCodes(JSON.parse(text), codes, 0);
+      collectJsonCodes(JSON.parse(text), codes, 0, "");
       structured = true;
     } catch {
       // Not valid JSON despite the leading brace: treat it as plain text below.
     }
   } else if (text.startsWith("<")) {
-    codes = parseXmlErrors(text).flatMap((entry) => (entry.code === undefined ? [] : [entry.code]));
+    collectXmlCodes(text, codes);
     structured = true;
   }
-  if (!structured) {
-    codes = [...text.matchAll(TYPED_CODE_IN_TEXT)].map((match) => match[1] ?? "");
-  }
+  if (!structured) codes.push(...textCodes(text));
   for (const code of codes) {
     const typed = typedErrorForCode(code, message(code.trim().toUpperCase()), init);
     if (typed) return typed;

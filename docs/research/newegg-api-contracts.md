@@ -367,10 +367,12 @@ US marketplace throws `UnsupportedMarketplaceOperationError` (no equivalent endp
   `verifyDelayMs` waits before reading, and `unverified` means "re-read", not "failed".
 - **Idempotent**: all three fields are absolute assignments, so the direct-operation retry policy applies
   (ADR 0004). An ambiguous failure that survives the retries is read back and reported `verified` or `unknown`.
-- **Rejection codes are read from error fields, in any body shape** (SDK behaviour, not a wire fact):
-  a typed code (§6.3) is taken from a JSON `Code` / `ErrorCode` property at any depth, an XML `<Code>`
-  element, or a standalone token of a plain-text body; every entry of a multi-entry error array is scanned. A
-  value that merely contains a code (an echoed SKU like `X-CT104-Y`) is not a rejection. The 2xx-body case
+- **Rejection codes are read in any body shape** (SDK behaviour, not a wire fact): a typed code (§6.3) is
+  taken from a JSON `Code` / `ErrorCode` property at any depth, an XML `<Code>` element, or a standalone
+  token inside a message-like text (a JSON string value such as `Warnings`, an XML text node such as
+  `<Message>`, or a plain-text body); every entry of a multi-entry error array is scanned. Identifier fields
+  (SellerPartNumber, NeweggItemNumber, SKU, UPC, Value) are skipped and the token must stand alone, so an
+  echoed SKU like `X-CT104-Y` is not a rejection. The 2xx-body case
   itself is **ASSUMPTION** (no live 2xx rejection has been seen; the helper only saw 4xx), kept because
   treating a rejection as success is the worse failure.
 - **One request per offer, merged inputs**: several updates for the same identifier are merged field by
@@ -380,7 +382,8 @@ US marketplace throws `UnsupportedMarketplaceOperationError` (no equivalent endp
 - **Feed records are not applied**: a record accepted into a feed is `submitted` (counted in
   `feedPendingItemCount`); only `feeds.getResult` says whether Newegg applied it.
 - **Abort**: if the caller aborts mid-batch, `OfferUpdateAbortedError.partialResult` lists every offer as
-  its real status, `unknown` (in flight; the write may have landed) or `not_sent`.
+  its real status, `unknown` (in flight: the PUT, or the whole feed chunk being POSTed, may have reached
+  Newegg) or `not_sent` (never started, safe to resend).
 - **Feed route** (`strategy: "feed"` or `"auto"` above the client's `autoFeedThreshold`): the §7.2
   `INVENTORY_AND_PRICE_DATA` envelope with per-item `SellerPartNumber`, `Inventory`, `SellingPrice`,
   `ActivationMark`; `Overwrite` is `"No"` and cannot be changed. Item field names: **doc** (§7.2 sample lists
