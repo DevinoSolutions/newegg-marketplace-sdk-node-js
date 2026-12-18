@@ -161,6 +161,17 @@ const FORBIDDEN: ReadonlyArray<{ re: RegExp; why: string }> = [
   },
   // Listing creation (Existing Item Creation feed, contracts §13) — WRITE surface.
   { re: /listings\s*\.\s*create\s*\(/, why: "listings.create (write)" },
+  // Combined offer update (Active + quantity + price in one submission, contracts §6.4) - WRITE. The
+  // SDK call (either receiver, either spelling), its wire request type and its internal builders.
+  {
+    re: /\b(preview)?updateOffers\b/,
+    why: "listings.updateOffers / previewUpdateOffers (combined active+quantity+price write)",
+  },
+  { re: /INVENTORY_AND_PRICE_DATA/, why: "inventory-and-price feed request type (write)" },
+  {
+    re: /offerUpdateRequest|buildOfferFeedEnvelope|OfferUpdater|OfferUpdate\b/,
+    why: "combined offer-update write surface",
+  },
   { re: /BatchItemCreation/, why: "item-creation feed MessageType (write)" },
   { re: /ITEM_DATA/, why: "item-creation feed request type (write)" },
   // Volume discounts (contracts §22) — the update is a WRITE (VOLUME_DISCOUNT_DATA feed; the direct

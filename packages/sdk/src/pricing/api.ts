@@ -55,7 +55,7 @@ const PRE_SEND_CAUSE_CODES = new Set(["ENOTFOUND", "ECONNREFUSED", "EAI_AGAIN"])
  * Whether a write that failed (after the HTTP core's retries) may nevertheless have been
  * applied: a timeout, a 408/502/503/504, or a network error that is not provably pre-send.
  */
-function isAmbiguousFailure(error: NeweggError): boolean {
+export function isAmbiguousFailure(error: NeweggError): boolean {
   if (error instanceof NeweggTimeoutError) return true;
   // A redirect answered the write: Newegg had received it, so it may have been applied.
   if (isRecord(error.details) && error.details.causeCode === REDIRECT_REFUSED) return true;

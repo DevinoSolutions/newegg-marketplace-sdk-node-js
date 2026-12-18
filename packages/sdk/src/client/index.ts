@@ -54,7 +54,7 @@ export function createNeweggClient(config: NeweggClientConfig): NeweggClient {
   const ads = new AdsApiImpl(http);
   const catalog = new CatalogApiImpl(http);
   const reports = new ReportsApiImpl(http);
-  const listings = new ListingsApiImpl(http);
+  const listings = new ListingsApiImpl(http, inventory, pricing);
   const volumeDiscounts = new VolumeDiscountsApiImpl(http);
   // UNOFFICIAL public storefront (contracts §14): a different origin, unauthenticated, so it
   // deliberately bypasses NeweggHttpClient (no seller credentials, no rate-limit budget) and

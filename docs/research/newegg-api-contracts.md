@@ -301,6 +301,10 @@ Platform notes (verbatim from docs):
   `Active` and `SellingPrice` but silently drops `Inventory` (the item was still deactivated
   when the inventory part was evaluated). Activate first, confirm the item reads `Active`,
   then send `Inventory` in a second request.
+  **Not for items Newegg auto-deactivated for stock (CT045, live 2026-10-02):** those must get
+  `Active` and a positive `Inventory` in the SAME request, and the "activate first" order fails
+  (§6.3). `listings.updateOffers` always sends them together and reports a dropped `Inventory` as
+  `unverified` (§6.4).
 - **`AvailableQuantity` in this endpoint's response is not a reliable read** (verified live,
   CA, 2026-09-01): a field-less body (`{ "Type", "Value" }` only) is a harmless no-op and
   echoes the item state, but its `AvailableQuantity` read `0` thirty seconds after a
@@ -311,6 +315,90 @@ Platform notes (verbatim from docs):
 - "You're not able to update the inventory for a SBN (Shipped by Newegg) item."
 - Default-warehouse semantics: B2B/CAN direct updates apply to the platform's default
   warehouse; there is no `WarehouseLocation` in the request.
+
+### 6.3 Rejection codes seen on the B2B / CAN inventory-and-price write
+
+Provenance key: **doc** = official page; **live** = observed on the owner's Newegg.ca account (read and
+write sessions, dates given; the SDK itself never wrote live, repo rule 2); **ASSUMPTION** = not verified.
+
+| Code       | Meaning                                                                                                                   | Evidence                                                                                                                                                                                                                   |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CT045`    | Offer was auto-deactivated after 3 days out of stock and "cannot be reactivated with 0 inventory".                        | live, CA, 2026-10-02. `Active` and a positive `Inventory` in ONE PUT works; the old "activate first, quantity second" order fails for items that sat at 0 for 3+ days.                                                     |
+| `CT050`    | Activation fails below a strict MAP.                                                                                      | doc (§16.3) + live, CA, 2026-10-06.                                                                                                                                                                                        |
+| `CT104`    | Price-change safeguard: blocks a change that is both large in dollars and large in percent (account setting 20/20/20/20). | live, CA, 2026-10-06. The exact AND/OR combination is not pinned (the owner's notes say "$20 AND 20%" once and "$20 OR 20%" later).                                                                                        |
+| `CT114`    | A change of exactly 20% is refused.                                                                                       | live, CA, 2026-11-05. A +19.3% raise was accepted, read back for ~1 minute, then silently reverted; two ~10% steps ~3 minutes apart held.                                                                                  |
+| `PDR-0016` | Named in the owner's brief as the code for a price change of more than ~20%.                                              | **ASSUMPTION.** This repo has never seen it on a Newegg response; the owner's own notes attribute `PDR-0016` to Walmart's price API ("INTERNAL SERVER ERROR"). It is mapped defensively; drop it if Newegg never sends it. |
+| `CT004`    | Offer under review (not mapped; recognised only by the owner's scripts).                                                  | live (helper scripts).                                                                                                                                                                                                     |
+
+Partial application (live, CA, 2026-10-06): a request whose `SellingPrice` is blocked still applies its
+`Inventory` ("All other fields updated"), so a rejection does not mean nothing changed. The SDK reads the
+item back after a rejection and reports `observed`.
+
+The SDK maps `CT045` to `NeweggReactivationBlockedError` and `CT104` / `CT114` / `PDR-0016` to
+`NeweggPriceChangeLimitError` (`errors/parse-upstream.ts`, `typedErrorForCode`), both subclasses of
+`NeweggApiError` (`code: "api"`, never retryable). The mapping is on the error code of the response and
+applies to every write through the HTTP core.
+
+### 6.4 Combined offer update: `Active` + `Inventory` + `SellingPrice` in one submission
+
+```
+PUT https://api.newegg.com/marketplace/{b2b,can}/contentmgmt/item/inventoryandprice?sellerid={SellerID}
+{ "Type": "1", "Value": "SKU-1", "Active": "1", "Inventory": "3", "SellingPrice": "105.00" }
+```
+
+SDK: `client.listings.updateOffers(updates, { strategy?, verify?, concurrency?, verifyDelayMs? })` and the
+offline `previewUpdateOffers` (`packages/sdk/src/listings/update-offers.ts`, wire builder
+`platform/offer-update.ts`, feed envelope `platform/feed-envelope.ts`). Newegg.ca and Business only; the
+US marketplace throws `UnsupportedMarketplaceOperationError` (no equivalent endpoint is documented there).
+
+- **Field names** `Type`, `Value`, `Active`, `Inventory`, `SellingPrice`: **doc** (the official full sample of
+  this endpoint, extracted 2026-07-10, §6.2). Omitted or null = no change: doc + **live** (§6.2).
+- **Wire values** `Active` `"1"` / `"0"` and string `Inventory`: **live** (the owner's hand-rolled helper,
+  2026-09 to 2026-12, 253 combined writes). `SellingPrice` is sent as a 2-decimal string, as `pricing.update`
+  does; the helper sent a number, and both are accepted. **live** for the number form, **ASSUMPTION** that the
+  string form behaves identically on this body (it does on the price-only body, per the SDK's own use since 2026-10-21).
+- **Why one request**: CT045 (§6.3). The SDK never splits the fields of one item across requests.
+- **Silent drops stay possible** (§6.2, live 2026-09-01): `Active` + `Inventory` on an item that was
+  deactivated by hand applies `Active` and `SellingPrice` but can drop `Inventory`. The SDK therefore reads
+  every item back (`inventory.getItem` for `Active` / quantity, `pricing.get` for the price; §5.2 / §15,
+  not this endpoint's unreliable echo) and reports `unverified` with `mismatches`. It does not send a
+  second request by itself.
+- **Read-back lag** (live, 2026-11-05): the item read and the price read lag each other by ~1 minute;
+  `verifyDelayMs` waits before reading, and `unverified` means "re-read", not "failed".
+- **Idempotent**: all three fields are absolute assignments, so the direct-operation retry policy applies
+  (ADR 0004). An ambiguous failure that survives the retries is read back and reported `verified` or `unknown`.
+- **Rejection codes are read in any body shape** (SDK behaviour, not a wire fact): a typed code (§6.3) is
+  taken from a JSON `Code` / `ErrorCode` property at any depth, an XML `<Code>` element, or a standalone
+  token inside a message-like text (a JSON string value such as `Warnings`, an XML text node such as
+  `<Message>`, or a plain-text body); every entry of a multi-entry error array is scanned. Identifier fields
+  (SellerPartNumber, NeweggItemNumber, SKU, UPC, Value) are skipped and the token must stand alone, so an
+  echoed SKU like `X-CT104-Y` is not a rejection. The 2xx-body case
+  itself is **ASSUMPTION** (no live 2xx rejection has been seen; the helper only saw 4xx), kept because
+  treating a rejection as success is the worse failure.
+- **One request per offer, merged inputs**: several updates for the same identifier are merged field by
+  field (later value wins) into one PUT. The same offer named by two identifier kinds (`sellerPartNumber`
+  vs `neweggItemNumber`) cannot be recognised offline, so such a call writes one item at a time and never
+  splits across a feed and direct PUTs.
+- **Feed records are not applied**: a record accepted into a feed is `submitted` (counted in
+  `feedPendingItemCount`); only `feeds.getResult` says whether Newegg applied it.
+- **Abort**: if the caller aborts mid-batch, `OfferUpdateAbortedError.partialResult` lists every offer as
+  its real status, `unknown` (in flight: the PUT, or the whole feed chunk being POSTed, may have reached
+  Newegg) or `not_sent` (never started, safe to resend).
+- **Feed route** (`strategy: "feed"` or `"auto"` above the client's `autoFeedThreshold`): the §7.2
+  `INVENTORY_AND_PRICE_DATA` envelope with per-item `SellerPartNumber`, `Inventory`, `SellingPrice`,
+  `ActivationMark`; `Overwrite` is `"No"` and cannot be changed. Item field names: **doc** (§7.2 sample lists
+  `SellingPrice` and `ActivationMark`). `ActivationMark` value format `"True"` / `"False"` (as in the item feed,
+  §13.3): **ASSUMPTION**. The route has NEVER been run against Newegg and its CT045 / price-limit behaviour is
+  unknown (feed rejections arrive per record in `feeds.getResult`, not typed). Source page:
+  `https://developer.newegg.com/newegg_marketplace_api/` (§7.2, extracted 2026-07-10); the page was not
+  re-fetched on 2026-12-17 (the fetch tool was unavailable), so no newer text than §7.2 is cited here.
+  Hence the default strategy is `direct`, not `auto`. Submission follows ADR 0004
+  (`IndeterminateFeedSubmissionError`, OperationStore ledger keyed on the payload hash).
+- **Not covered**: `EnableFreeShipping`, `MAP` / `CheckoutMAP`, `MSRP`, `LimitQuantity`, `FulfillmentOption`
+  (the owner's helper sends `EnableFreeShipping: "1"` with relists); a second "set quantity once active"
+  step (use `inventory.updateItem`); portal-only price changes (surfaced as `NeweggPriceChangeLimitError`).
+- **MCP**: no tool yet. It would need the preview→apply flow of ADR 0005 and the `NEWEGG_MCP_ALLOW_WRITES`
+  gate; nothing ships without them.
 
 ## 7. Data feeds
 
@@ -381,7 +469,9 @@ POST https://api.newegg.com/marketplace/can/datafeedmgmt/feeds/submitfeed?seller
   the SDK **hard-codes `"No"`** and provides no way to set `"Yes"` through the inventory API.
 - Optional per-item fields in the official sample (`SellingPrice`, `Shipping`,
   `ActivationMark`, `Currency`, `LimitQuantity`, `FulfillmentOption`, `NeweggItemNumber`)
-  are **never emitted** by the inventory-only serializer except `NeweggItemNumber`.
+  are **never emitted** by the inventory-only serializer except `NeweggItemNumber`. The combined
+  offer update (`listings.updateOffers`, §6.4) uses the same request type and envelope and emits
+  `SellingPrice` and `ActivationMark` too; `Overwrite` stays `"No"`.
 
 ### 7.3 Feed submit response (both platforms)
 

@@ -7,6 +7,9 @@ export const Operation = {
   PriceGet: "pricing.get",
   // Price WRITE (§16): own 10,000/hr budget; absolute assignments, so retry-safe (ADR 0004).
   PriceUpdate: "pricing.update",
+  // Combined offer WRITE (§6.4): Active + Inventory + SellingPrice in one inventoryandprice PUT.
+  // Absolute assignments, so retry-safe (ADR 0004); own 10,000/hr budget.
+  OfferUpdate: "listings.updateOffers",
   FeedSubmit: "feed.submit",
   FeedStatus: "feed.status",
   FeedResult: "feed.result",
@@ -101,6 +104,7 @@ const OPERATION_KIND: Record<OperationName, "read" | "write"> = {
   [Operation.UpdateDirect]: "write",
   [Operation.PriceGet]: "read",
   [Operation.PriceUpdate]: "write",
+  [Operation.OfferUpdate]: "write",
   [Operation.FeedSubmit]: "write",
   [Operation.FeedStatus]: "read",
   [Operation.FeedResult]: "read",

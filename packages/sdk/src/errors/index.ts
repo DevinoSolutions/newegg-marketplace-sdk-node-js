@@ -1,4 +1,4 @@
-import type { NeweggMarketplace, RateLimitInfo } from "../types.js";
+import type { NeweggMarketplace, OfferUpdateResult, RateLimitInfo } from "../types.js";
 import {
   redactCredentialText,
   redactUrlCredentials,
@@ -25,6 +25,7 @@ export type NeweggErrorCode =
   | "catalog_lookup_timeout"
   | "report_timeout"
   | "timeout"
+  | "offer_update_aborted"
   | "unsupported_operation";
 
 export interface NeweggErrorInit {
@@ -211,6 +212,60 @@ export class NeweggApiError extends NeweggError {
   constructor(message: string, init: NeweggErrorInit = {}) {
     super("api", message, init);
     this.name = "NeweggApiError";
+  }
+}
+
+/**
+ * Newegg refused to (re)activate an offer because it was auto-deactivated for sitting out of
+ * stock (CT045: "automatically deactivated due to 3 days out of stock and cannot be reactivated
+ * with 0 inventory"). On Newegg.ca the `Active` flag and a positive `Inventory` must be sent in
+ * the SAME submission (`listings.updateOffers` does that); sending them in separate submissions
+ * trips this error. A {@link NeweggApiError} (`code: "api"`), never retryable.
+ */
+export class NeweggReactivationBlockedError extends NeweggApiError {
+  constructor(message: string, init: NeweggErrorInit = {}) {
+    super(message, { ...init, retryable: false });
+    this.name = "NeweggReactivationBlockedError";
+  }
+}
+
+/**
+ * Newegg refused a selling-price change because it is too large for the API (the price
+ * safeguard: CT104 / CT114, and `PDR-0016` as reported by the owner's tooling). Newegg rejects a
+ * change of roughly 20% or more through the API; the change has to be made in the Seller Portal
+ * (or in smaller steps). A {@link NeweggApiError} (`code: "api"`), never retryable: resending the
+ * same price cannot succeed.
+ */
+export class NeweggPriceChangeLimitError extends NeweggApiError {
+  constructor(message: string, init: NeweggErrorInit = {}) {
+    super(message, { ...init, retryable: false });
+    this.name = "NeweggPriceChangeLimitError";
+  }
+}
+
+/**
+ * The caller aborted `listings.updateOffers` part-way through. Writes that had already landed are
+ * NOT undone, so the outcomes gathered so far are on {@link OfferUpdateAbortedError.partialResult}:
+ * finished items keep their real status, an item in flight when the abort hit is `unknown` (the
+ * write may have landed; re-read it) and an item never sent is `not_sent`. `cause` is the original
+ * abort. Not retryable as a whole: resend only the `not_sent` items.
+ */
+export class OfferUpdateAbortedError extends NeweggError {
+  readonly partialResult: OfferUpdateResult;
+  constructor(message: string, partialResult: OfferUpdateResult, init: NeweggErrorInit = {}) {
+    super("offer_update_aborted", message, { ...init, retryable: false });
+    this.name = "OfferUpdateAbortedError";
+    this.partialResult = partialResult;
+  }
+  override toJSON(): Record<string, unknown> {
+    const { items, failedItemCount, unresolvedItemCount, notSentItemCount } = this.partialResult;
+    return {
+      ...super.toJSON(),
+      itemCount: items.length,
+      failedItemCount,
+      unresolvedItemCount,
+      notSentItemCount,
+    };
   }
 }
 

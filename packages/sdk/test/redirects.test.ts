@@ -66,6 +66,7 @@ const READ_OPERATIONS = [
 const WRITE_OPERATIONS = [
   Operation.UpdateDirect,
   Operation.PriceUpdate,
+  Operation.OfferUpdate,
   Operation.FeedSubmit,
   Operation.OrderShip,
   Operation.OrderCancel,

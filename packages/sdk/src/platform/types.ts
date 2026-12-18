@@ -122,3 +122,15 @@ export interface PlatformAdapter {
 
   buildFeedEnvelope(items: FeedItemInput[]): unknown;
 }
+
+/**
+ * A single combined offer-update line for the B2B/CAN inventory-and-price feed. Only the fields the
+ * caller set are emitted (an omitted field means "no change").
+ */
+export interface OfferFeedItemInput {
+  sellerPartNumber: string;
+  neweggItemNumber?: string;
+  active?: boolean;
+  quantity?: number;
+  sellingPrice?: number;
+}

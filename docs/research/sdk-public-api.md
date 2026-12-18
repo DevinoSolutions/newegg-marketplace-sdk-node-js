@@ -84,7 +84,7 @@ export interface NeweggClient {
   readonly ads: AdsApi; // READ-only Sponsored Ads campaign / group / keyword lists + performance reports (contracts §25); Newegg.com and Newegg.ca (Business throws UnsupportedMarketplaceOperationError)
   readonly catalog: CatalogApi; // read-only catalog resolution (Item Lookup Report, contracts §12)
   readonly reports: ReportsApi; // read-only settlement / daily inventory / daily price reports (contracts §17)
-  readonly listings: ListingsApi; // WRITE: existing-item listing creation (ITEM_DATA&v2 feed, contracts §13)
+  readonly listings: ListingsApi; // WRITE: existing-item listing creation (ITEM_DATA&v2 feed, contracts §13) + combined active/quantity/price offer update (§6.4)
   readonly volumeDiscounts: VolumeDiscountsApi; // volume-discount reads + WRITE via the VOLUME_DISCOUNT_DATA feed (contracts §22); update is Newegg.ca only
   // UNOFFICIAL public storefront buy-box/offers reader (contracts §14). Unauthenticated,
   // read-only, no SLA — NOT part of the seller API. "us"/"ca" only; "b2b" throws
@@ -2340,7 +2340,106 @@ export interface ListingsApi {
     input: CreateListingInputOrNormalized | CreateListingInputOrNormalized[],
     options?: RequestOptions,
   ): Promise<FeedSubmission>;
+  // Combined offer update (contracts §6.4), Newegg.ca / Business only: active + quantity + price of
+  // EXISTING offers in ONE submission. previewUpdateOffers is offline (zero network).
+  previewUpdateOffers(
+    updates: OfferUpdate | OfferUpdate[],
+    options?: PreviewUpdateOffersOptions,
+  ): OfferUpdatePreview;
+  updateOffers(
+    updates: OfferUpdate | OfferUpdate[],
+    options?: UpdateOffersOptions,
+  ): Promise<OfferUpdateResult>; // WRITE
 }
+
+// ---- combined offer update (contracts §6.4) — WRITE ---------------------------------------
+// Any of active / quantity / sellingPrice (at least one); an omitted field means "no change".
+// Everything given for an item travels in the SAME request or feed record, which is what
+// Newegg.ca needs to reactivate an item that sat out of stock (CT045). Validation (before any
+// network call): quantity non-negative safe integer (and <= config.maxQuantity), price in
+// (0, 99999.99] with <= 2 decimals (never rounded), 1-100 updates on the direct route.
+export interface OfferUpdate {
+  identifier: ItemIdentifier;
+  active?: boolean; // true = activate, false = deactivate
+  quantity?: number;
+  sellingPrice?: number;
+  metadata?: Record<string, string>; // never sent
+}
+export interface NormalizedOfferUpdate extends OfferUpdate {
+  inputIndex: number;
+}
+export interface OfferFields {
+  active?: boolean;
+  quantity?: number;
+  sellingPrice?: number;
+}
+export type OfferField = keyof OfferFields;
+export interface UpdateOffersOptions extends RequestOptions {
+  // direct: one inventoryandprice PUT per item (live-proven). feed: INVENTORY_AND_PRICE_DATA, Overwrite
+  // hard-coded "No", sellerPartNumber identifiers only (documented shape, NOT live-proven). auto: direct up
+  // to config.strategy.autoFeedThreshold, feed above it (ADR 0003). Default "direct" (not "auto").
+  strategy?: InventoryUpdateStrategy;
+  verify?: boolean; // direct only: read inventory + price back; default true
+  concurrency?: number; // direct only; default 2
+  verifyDelayMs?: number; // direct only; wait before each read-back; default 0
+}
+export interface PreviewUpdateOffersOptions {
+  strategy?: InventoryUpdateStrategy;
+}
+export interface OfferUpdatePreview {
+  marketplace: NeweggMarketplace;
+  strategy: "direct" | "feed";
+  normalizedUpdates: NormalizedOfferUpdate[]; // post-dedup: fields merged per identifier, later value wins per field
+  deduplicated: Array<{ keptInputIndex: number; droppedInputIndexes: number[] }>;
+  plannedFeedCount: number;
+  warnings: string[]; // e.g. activation without quantity (CT045), price changes ~20%+
+  envelopes: unknown[]; // the INVENTORY_AND_PRICE_DATA envelope per feed chunk
+}
+export type OfferOutcomeStatus =
+  "verified" | "accepted" | "submitted" | "unverified" | "unknown" | "failed";
+export interface OfferUpdateOutcome {
+  inputIndex: number;
+  identifier: ItemIdentifier;
+  route: "direct" | "feed";
+  status: OfferOutcomeStatus; // "not_sent" only on OfferUpdateAbortedError.partialResult
+  requested: OfferFields;
+  observed?: OfferFields; // read-back values (direct)
+  mismatches?: OfferField[]; // status "unverified": requested fields the read-back does not show
+  requestId?: string; // feed route
+  errorCode?: string;
+  message?: string;
+  error?: Error; // typed failure: NeweggReactivationBlockedError (CT045) | NeweggPriceChangeLimitError (CT104 / CT114 / PDR-0016) | NeweggError
+}
+export interface OfferUpdateResult {
+  operationId: string;
+  correlationId: string;
+  marketplace: NeweggMarketplace;
+  strategy: "direct" | "feed";
+  submittedItemCount: number; // offers after de-duplication
+  appliedItemCount: number; // verified + accepted (direct writes only; a feed record is NOT applied)
+  feedPendingItemCount: number; // status "submitted": accepted into a feed, verdict via feeds.getResult
+  notSentItemCount: number; // only non-zero on a partial (aborted) result
+  failedItemCount: number;
+  unresolvedItemCount: number; // unverified + unknown
+  deduplicatedItemCount: number;
+  feedJobs?: FeedJobSummary[];
+  items: OfferUpdateOutcome[];
+  warnings: string[];
+  rateLimit?: RateLimitInfo;
+}
+// Errors (exported classes, both extend NeweggApiError, code "api", retryable false):
+//   NeweggReactivationBlockedError — CT045, "auto-deactivated after 3 days out of stock, cannot be
+//     reactivated with 0 inventory". Fix: send Active + a positive quantity in the same update.
+//   NeweggPriceChangeLimitError — CT104 / CT114 (live-observed) and PDR-0016 (reported by the owner's
+//     tooling; ASSUMPTION for Newegg): the API refuses a price change of ~20%+. Needs the Seller Portal
+//     or smaller steps. Mapped for EVERY write that goes through the HTTP core (updateItem, pricing.update,
+//     updateOffers), not only updateOffers.
+//   OfferUpdateAbortedError (code "offer_update_aborted") — the caller aborted updateOffers part-way.
+//     Writes that already landed are not undone, so `partialResult: OfferUpdateResult` carries every
+//     item: finished items keep their status, the item(s) in flight are "unknown" (re-read them; for a feed, the whole chunk being POSTed: check
+//     feeds.getStatus), items never started are "not_sent" (safe to resend); `cause` is the original abort.
+// A feed submission follows ADR 0004: an ambiguous failure throws IndeterminateFeedSubmissionError
+// (payloadHash, correlationId, marketplace); an identical resubmission is refused by the OperationStore.
 
 // ----------------------------------------------------------------------------
 // volumeDiscounts (quantity-tier pricing — contracts §22)
@@ -3033,6 +3132,35 @@ export interface ShippingLabelsApi {
     money and are not implemented; their URLs and reserved method names are blocked in the live
     read-only guard. Campaign Performance Report is the same URL as Campaign List, so `listCampaigns`
     covers it. Every shape is from the official pages and un-probed (contracts §25 **ASSUMPTION**s).
+20. **Combined offer update (writes)**: `listings.updateOffers` is the one call that sets `active`,
+    `quantity` and `sellingPrice` of an EXISTING offer together (contracts §6.4); `previewUpdateOffers` is
+    its offline plan. Everything given for an item goes in the SAME request (direct: one
+    `PUT …/inventoryandprice` with `{Type,Value,[Condition],Active "1"/"0",Inventory,SellingPrice}` and
+    only the fields that were set) or the SAME feed record (`INVENTORY_AND_PRICE_DATA`, `Overwrite`
+    hard-coded `"No"` through `platform/feed-envelope.ts`), which is what Newegg.ca needs to reactivate an item
+    that sat out of stock (CT045). Newegg.ca and Business only; US throws
+    `UnsupportedMarketplaceOperationError` before any request (`platform/offer-update.ts`). Strategy is
+    `direct | feed | auto` (ADR 0003) but defaults to `direct`: the feed route has no live proof. Updates are
+    validated (strict Zod), merged per identifier (updates for the same item are combined field by field,
+    the later value wins per field, so nothing is silently dropped) and written one request per item (≤100
+    per call, concurrency 2; one at a time when the call mixes identifier kinds, because the same offer
+    could then be named twice; `auto` keeps such a call all-direct instead of splitting it across a feed and
+    direct PUTs, so unlike `inventory.updateMany` an offer update is never reported as "mixed"). Assignments are absolute, so
+    the direct-operation retry applies (ADR 0004); an ambiguous failure is read back and reported as `verified`
+    or `unknown`. By default each write is read back through `inventory.getItem` + `pricing.get`:
+    `unverified` + `mismatches` flags what Newegg silently ignored (a deactivated item, or Inventory dropped
+    while activating, contracts §6.2). CT045 and the ~20% price safeguard (CT104 / CT114 / PDR-0016) surface as
+    `NeweggReactivationBlockedError` / `NeweggPriceChangeLimitError` on the failed item (never swallowed, never
+    retried); a typed code inside a 2xx body is treated the same, whatever its shape (JSON `Code` /
+    `ErrorCode` field, XML `<Code>`, or a standalone token in a message-like string / XML text node / plain-text body; an echoed SKU that merely
+    contains a code is not a rejection), also with `verify: false`. `parseUpstreamError` scans every entry
+    of a multi-entry error body, not just the first. A feed record that was only submitted is counted in
+    `feedPendingItemCount`, never in `appliedItemCount`. If the caller aborts mid-batch the call throws
+    `OfferUpdateAbortedError` with the per-item outcomes gathered so far. The feed route follows ADR 0004
+    (`IndeterminateFeedSubmissionError`, OperationStore ledger). The MCP has NO tool for this yet (it would need
+    the preview→apply flow of ADR 0005); the live suite may never name `updateOffers` / `previewUpdateOffers`
+    (`check:live-readonly`). It replaces the read path of the hand-rolled helper with `inventory.getItem` +
+    `pricing.get`; no new read method exists. Not covered: `EnableFreeShipping`, MAP / CheckoutMAP, LimitQuantity.
 
 ```
 
