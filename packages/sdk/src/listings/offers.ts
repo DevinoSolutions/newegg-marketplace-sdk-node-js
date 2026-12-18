@@ -70,6 +70,24 @@ function identifierKey(identifier: ItemIdentifier): string {
   ]);
 }
 
+function mergeOfferUpdates(
+  earlier: NormalizedOfferUpdate,
+  later: NormalizedOfferUpdate,
+): NormalizedOfferUpdate {
+  const merged: NormalizedOfferUpdate = { ...later };
+  if (later.active === undefined && earlier.active !== undefined) merged.active = earlier.active;
+  if (later.quantity === undefined && earlier.quantity !== undefined) {
+    merged.quantity = earlier.quantity;
+  }
+  if (later.sellingPrice === undefined && earlier.sellingPrice !== undefined) {
+    merged.sellingPrice = earlier.sellingPrice;
+  }
+  if (earlier.metadata !== undefined || later.metadata !== undefined) {
+    merged.metadata = { ...earlier.metadata, ...later.metadata };
+  }
+  return merged;
+}
+
 interface DedupResult {
   deduped: NormalizedOfferUpdate[];
   report: Array<{ keptInputIndex: number; droppedInputIndexes: number[] }>;
@@ -77,8 +95,10 @@ interface DedupResult {
 }
 
 /**
- * Last-write-wins on the identifier (a later update REPLACES an earlier one for the same item, it
- * is not merged field by field), keeping first-seen order for stable chunking.
+ * Merges updates for the same identifier field by field: a field set by a later update wins, a
+ * field only an earlier update set is kept (so `{quantity}` then `{sellingPrice}` sends both,
+ * nothing is silently dropped). The merged update keeps the LAST contributing `inputIndex`; the
+ * earlier ones are reported as dropped. First-seen order is kept for stable chunking.
  */
 export function dedupeOfferUpdates(updates: NormalizedOfferUpdate[]): DedupResult {
   const byKey = new Map<string, { kept: NormalizedOfferUpdate; dropped: number[] }>();
@@ -91,7 +111,7 @@ export function dedupeOfferUpdates(updates: NormalizedOfferUpdate[]): DedupResul
       order.push(key);
     } else {
       existing.dropped.push(existing.kept.inputIndex);
-      existing.kept = update;
+      existing.kept = mergeOfferUpdates(existing.kept, update);
     }
   }
   const deduped: NormalizedOfferUpdate[] = [];
@@ -110,10 +130,16 @@ export function dedupeOfferUpdates(updates: NormalizedOfferUpdate[]): DedupResul
 }
 
 export interface OfferStrategyDecision {
-  resolved: "direct" | "feed" | "mixed";
+  resolved: "direct" | "feed";
   direct: NormalizedOfferUpdate[];
   feed: NormalizedOfferUpdate[];
   plannedFeedCount: number;
+  /**
+   * The call references items by more than one identifier kind (sellerPartNumber, neweggItemNumber,
+   * upc). Those cannot be told apart offline, so the same item may appear twice under different
+   * kinds: the direct writes then run one at a time, never as parallel PUTs.
+   */
+  mixedIdentifierKinds: boolean;
   warnings: string[];
 }
 
@@ -122,8 +148,9 @@ const isSellerPartNumber = (update: NormalizedOfferUpdate): boolean =>
 
 /**
  * Splits a deduped set between the direct route and the feed route (ADR 0003). Explicit `feed`
- * with a non-sellerPartNumber identifier throws; `auto` sends the sellerPartNumber items to a feed
- * only above `autoFeedThreshold`. The direct route is capped at `directMaxItems` (SDK policy).
+ * with a non-sellerPartNumber identifier throws; `auto` sends a sellerPartNumber-only call to a feed
+ * only above `autoFeedThreshold` (a call mixing identifier kinds stays direct, see
+ * {@link OfferStrategyDecision.mixedIdentifierKinds}). The direct route is capped at `directMaxItems` (SDK policy).
  */
 export function decideOfferStrategy(
   deduped: NormalizedOfferUpdate[],
@@ -132,6 +159,7 @@ export function decideOfferStrategy(
   let direct: NormalizedOfferUpdate[];
   let feed: NormalizedOfferUpdate[];
   const warnings: string[] = [];
+  const mixedIdentifierKinds = new Set(deduped.map((update) => update.identifier.type)).size > 1;
   if (options.strategy === "direct") {
     direct = deduped;
     feed = [];
@@ -152,14 +180,23 @@ export function decideOfferStrategy(
   } else if (deduped.length <= options.autoFeedThreshold) {
     direct = deduped;
     feed = [];
+  } else if (mixedIdentifierKinds) {
+    // Splitting a call that names items in different ways between a feed and direct PUTs could send
+    // the same item down both routes (the feed applies later and out of order). Keep it all direct.
+    direct = deduped;
+    feed = [];
+    warnings.push(
+      "The updates mix identifier kinds (sellerPartNumber / neweggItemNumber / upc), so the same " +
+        "offer could be named twice and a feed + direct split could write it twice out of order: " +
+        "every item is sent directly, one at a time. Use one identifier kind per call to use a feed.",
+    );
+  } else if (deduped.every(isSellerPartNumber)) {
+    feed = deduped;
+    direct = [];
   } else {
-    feed = deduped.filter(isSellerPartNumber);
-    direct = deduped.filter((update) => !isSellerPartNumber(update));
-    if (feed.length > 0 && direct.length > 0) {
-      warnings.push(
-        `${direct.length} item(s) without a sellerPartNumber will be updated directly instead of via feed`,
-      );
-    }
+    // Only items a feed cannot carry (no sellerPartNumber): direct, as ADR 0003 says for auto.
+    direct = deduped;
+    feed = [];
   }
   if (direct.length > options.directMaxItems) {
     throw new NeweggValidationError("Offer update validation failed.", [
@@ -171,10 +208,10 @@ export function decideOfferStrategy(
       },
     ]);
   }
-  const resolved = feed.length > 0 ? (direct.length > 0 ? "mixed" : "feed") : "direct";
+  const resolved = feed.length > 0 ? "feed" : "direct";
   const plannedFeedCount =
     feed.length === 0 ? 0 : Math.ceil(feed.length / INVENTORY_FEED_MAX_RECORDS);
-  return { resolved, direct, feed, plannedFeedCount, warnings };
+  return { resolved, direct, feed, plannedFeedCount, mixedIdentifierKinds, warnings };
 }
 
 /**

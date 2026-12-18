@@ -1,4 +1,4 @@
-import type { NeweggMarketplace, RateLimitInfo } from "../types.js";
+import type { NeweggMarketplace, OfferUpdateResult, RateLimitInfo } from "../types.js";
 import {
   redactCredentialText,
   redactUrlCredentials,
@@ -25,6 +25,7 @@ export type NeweggErrorCode =
   | "catalog_lookup_timeout"
   | "report_timeout"
   | "timeout"
+  | "offer_update_aborted"
   | "unsupported_operation";
 
 export interface NeweggErrorInit {
@@ -239,6 +240,32 @@ export class NeweggPriceChangeLimitError extends NeweggApiError {
   constructor(message: string, init: NeweggErrorInit = {}) {
     super(message, { ...init, retryable: false });
     this.name = "NeweggPriceChangeLimitError";
+  }
+}
+
+/**
+ * The caller aborted `listings.updateOffers` part-way through. Writes that had already landed are
+ * NOT undone, so the outcomes gathered so far are on {@link OfferUpdateAbortedError.partialResult}:
+ * finished items keep their real status, an item in flight when the abort hit is `unknown` (the
+ * write may have landed; re-read it) and an item never sent is `not_sent`. `cause` is the original
+ * abort. Not retryable as a whole: resend only the `not_sent` items.
+ */
+export class OfferUpdateAbortedError extends NeweggError {
+  readonly partialResult: OfferUpdateResult;
+  constructor(message: string, partialResult: OfferUpdateResult, init: NeweggErrorInit = {}) {
+    super("offer_update_aborted", message, { ...init, retryable: false });
+    this.name = "OfferUpdateAbortedError";
+    this.partialResult = partialResult;
+  }
+  override toJSON(): Record<string, unknown> {
+    const { items, failedItemCount, unresolvedItemCount, notSentItemCount } = this.partialResult;
+    return {
+      ...super.toJSON(),
+      itemCount: items.length,
+      failedItemCount,
+      unresolvedItemCount,
+      notSentItemCount,
+    };
   }
 }
 

@@ -122,8 +122,8 @@ export interface PreviewUpdateOffersOptions {
 /** Offline plan for a combined offer update: validation, strategy, warnings and envelopes; zero network. */
 export interface OfferUpdatePreview {
   marketplace: NeweggMarketplace;
-  strategy: "direct" | "feed" | "mixed";
-  /** Post-validation, post-dedup (last-write-wins on the identifier). */
+  strategy: "direct" | "feed";
+  /** Post-validation, post-dedup (fields merged per identifier, a later value wins per field). */
   normalizedUpdates: NormalizedOfferUpdate[];
   deduplicated: Array<{ keptInputIndex: number; droppedInputIndexes: number[] }>;
   plannedFeedCount: number;
@@ -136,10 +136,12 @@ export interface OfferUpdatePreview {
  * Per-item result. Direct: `verified` (read-back shows every requested field), `accepted`
  * (accepted, `verify: false`), `unverified` (accepted but the read-back differs, see
  * `mismatches`), `unknown` (ambiguous failure the read-back could not settle), `failed`.
- * Feed: `submitted` (the feed was accepted; per-record results come from `feeds.getResult`).
+ * Feed: `submitted` (the feed was accepted; per-record results come from `feeds.getResult`; NOT
+ * counted as applied). `not_sent`: the call was aborted before this item was sent (see
+ * `OfferUpdateAbortedError`); `unknown` also covers the item in flight when the abort hit.
  */
 export type OfferOutcomeStatus =
-  "verified" | "accepted" | "submitted" | "unverified" | "unknown" | "failed";
+  "verified" | "accepted" | "submitted" | "unverified" | "unknown" | "failed" | "not_sent";
 export interface OfferUpdateOutcome {
   inputIndex: number;
   identifier: ItemIdentifier;
@@ -164,10 +166,15 @@ export interface OfferUpdateResult {
   operationId: string;
   correlationId: string;
   marketplace: NeweggMarketplace;
-  strategy: "direct" | "feed" | "mixed";
+  strategy: "direct" | "feed";
+  /** Offers in the call after de-duplication (every status, including `not_sent`). */
   submittedItemCount: number;
-  /** verified + accepted + submitted. */
+  /** verified + accepted: direct writes Newegg took (and, for verified, the read-back confirms). */
   appliedItemCount: number;
+  /** Feed records accepted for processing (status `submitted`): NOT applied until feeds.getResult says so. */
+  feedPendingItemCount: number;
+  /** Items never sent because the call was aborted (only on a partial result). */
+  notSentItemCount: number;
   failedItemCount: number;
   /** unverified + unknown. */
   unresolvedItemCount: number;

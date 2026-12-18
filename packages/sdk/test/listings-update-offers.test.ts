@@ -7,10 +7,13 @@ import {
   NeweggPriceChangeLimitError,
   NeweggReactivationBlockedError,
   NeweggValidationError,
+  OfferUpdateAbortedError,
   UnsupportedMarketplaceOperationError,
   type ItemIdentifier,
   type OfferUpdate,
 } from "../src/index.js";
+import { createMockFetch } from "../src/testing/index.js";
+import { parseUpstreamError } from "../src/errors/parse-upstream.js";
 import { feedSubmitBody, makeClient, paths } from "./helpers.js";
 
 // All SKUs, item numbers and ids below are synthetic. Nothing here touches a real account.
@@ -229,21 +232,110 @@ describe("listings.updateOffers - direct route (one inventoryandprice PUT per it
     expect(text).toContain("NeweggPriceChangeLimitError");
   });
 
-  it("de-duplicates by identifier, last write wins (replacing, not merging)", async () => {
+  it("merges updates for the same identifier field by field, a later value wins per field", async () => {
     const book = offerBook({ "SKU-A1": { active: true, quantity: 5, price: 100 } });
     const { client, calls } = makeClient("ca", book.routes);
     const result = await client.listings.updateOffers(
       [
         { identifier: spn("SKU-A1"), quantity: 1, sellingPrice: 90 },
-        { identifier: spn("SKU-A1"), quantity: 4 },
+        { identifier: spn("SKU-A1"), active: true, quantity: 4 },
+        { identifier: spn("SKU-A1"), sellingPrice: 95 },
       ],
       { verify: false },
     );
+    // ONE request carrying every field any of the three set: quantity 4 (2nd beats 1st),
+    // price 95 (3rd beats 1st), active from the 2nd. Nothing is silently dropped.
     expect(writes(calls)).toHaveLength(1);
-    expect(writes(calls)[0]?.bodyJson).toEqual({ Type: "1", Value: "SKU-A1", Inventory: "4" });
-    expect(result.deduplicatedItemCount).toBe(1);
+    expect(writes(calls)[0]?.bodyJson).toEqual({
+      Type: "1",
+      Value: "SKU-A1",
+      Active: "1",
+      Inventory: "4",
+      SellingPrice: "95.00",
+    });
+    expect(result.deduplicatedItemCount).toBe(2);
     expect(result.submittedItemCount).toBe(1);
-    expect(result.items[0]?.inputIndex).toBe(1);
+    expect(result.items[0]).toMatchObject({
+      inputIndex: 2,
+      requested: { active: true, quantity: 4, sellingPrice: 95 },
+    });
+    expect(result.warnings.join(" ")).toContain("merged");
+  });
+
+  it("sends several items with different field sets, each with exactly its own wire body", async () => {
+    const book = offerBook({
+      "SKU-A1": DEACTIVATED,
+      "SKU-A2": { active: true, quantity: 5, price: 50 },
+      "SKU-A3": { active: true, quantity: 2, price: 10 },
+      "SKU-A4": { active: true, quantity: 2, price: 10 },
+    });
+    const { client, calls } = makeClient("ca", book.routes);
+    const result = await client.listings.updateOffers(
+      [
+        { identifier: spn("SKU-A1"), active: true, quantity: 3, sellingPrice: 105 },
+        { identifier: spn("SKU-A2"), quantity: 0 },
+        { identifier: spn("SKU-A3"), sellingPrice: 11.5 },
+        { identifier: spn("SKU-A4"), active: false },
+      ],
+      { verify: false },
+    );
+    const byValue = new Map(
+      writes(calls).map((call) => [(call.bodyJson as { Value: string }).Value, call.bodyJson]),
+    );
+    expect(writes(calls)).toHaveLength(4);
+    expect(byValue.get("SKU-A1")).toEqual({
+      Type: "1",
+      Value: "SKU-A1",
+      Active: "1",
+      Inventory: "3",
+      SellingPrice: "105.00",
+    });
+    expect(byValue.get("SKU-A2")).toEqual({ Type: "1", Value: "SKU-A2", Inventory: "0" });
+    expect(byValue.get("SKU-A3")).toEqual({ Type: "1", Value: "SKU-A3", SellingPrice: "11.50" });
+    expect(byValue.get("SKU-A4")).toEqual({ Type: "1", Value: "SKU-A4", Active: "0" });
+    expect(result.appliedItemCount).toBe(4);
+  });
+
+  it("runs the writes one at a time when the call mixes identifier kinds (the same offer could be named twice)", async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const route: MockRoute = {
+      method: "PUT",
+      pathPattern: paths.itemInventoryAndPrice,
+      reply: async () => {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        inFlight--;
+        return { status: 200, body: { UpdateInventoryAndPriceResult: { Result: "1" } } };
+      },
+    };
+    const { client, calls } = makeClient("ca", [route]);
+    const result = await client.listings.updateOffers(
+      [
+        { identifier: spn("SKU-A1"), quantity: 1 },
+        { identifier: { type: "neweggItemNumber", value: "9SI-A1" }, sellingPrice: 5 },
+        { identifier: spn("SKU-A2"), quantity: 2 },
+        { identifier: { type: "neweggItemNumber", value: "9SI-A2" }, sellingPrice: 6 },
+      ],
+      { verify: false, concurrency: 4 },
+    );
+    expect(writes(calls)).toHaveLength(4);
+    expect(maxInFlight).toBe(1);
+    expect(result.appliedItemCount).toBe(4);
+
+    // Same kind of call with ONE identifier kind: the requested concurrency applies.
+    inFlight = 0;
+    maxInFlight = 0;
+    await client.listings.updateOffers(
+      [
+        { identifier: spn("SKU-A1"), quantity: 1 },
+        { identifier: spn("SKU-A2"), quantity: 2 },
+        { identifier: spn("SKU-A3"), quantity: 3 },
+      ],
+      { verify: false, concurrency: 3 },
+    );
+    expect(maxInFlight).toBeGreaterThan(1);
   });
 
   it("validates before any network call", async () => {
@@ -360,7 +452,7 @@ describe("listings.updateOffers - typed Newegg rejections", () => {
           body: {
             UpdateInventoryAndPriceResult: {
               Result: "1",
-              Warnings: "CT114 price change exceeds 20%",
+              Errors: [{ Code: "CT114", Message: "price change exceeds 20%" }],
             },
           },
         }),
@@ -526,7 +618,10 @@ describe("listings.updateOffers - feed route (INVENTORY_AND_PRICE_DATA)", () => 
     expect(result).toMatchObject({
       strategy: "feed",
       submittedItemCount: 3,
-      appliedItemCount: 3,
+      // A record accepted into a feed is pending, not applied: feeds.getResult has the verdict.
+      appliedItemCount: 0,
+      feedPendingItemCount: 3,
+      failedItemCount: 0,
       feedJobs: [{ requestId: "REQ-OFFER", itemCount: 3 }],
     });
     expect(result.items.map((item) => [item.route, item.status, item.requestId])).toEqual([
@@ -602,7 +697,7 @@ describe("listings.updateOffers - feed route (INVENTORY_AND_PRICE_DATA)", () => 
     expect(attempts).toBe(1);
   });
 
-  it("mixed: sellerPartNumber items go to a feed, the rest are written directly", async () => {
+  it("auto never splits a call that mixes identifier kinds between a feed and direct PUTs", async () => {
     const book = offerBook({ "SKU-D1": { active: true, quantity: 1, price: 10 } });
     const { client, calls } = makeClient("ca", [submit("REQ-MIX"), ...book.routes], {
       strategy: { autoFeedThreshold: 1 },
@@ -615,9 +710,213 @@ describe("listings.updateOffers - feed route (INVENTORY_AND_PRICE_DATA)", () => 
       ],
       { strategy: "auto", verify: false },
     );
-    expect(result.strategy).toBe("mixed");
-    expect(calls.filter((c) => c.url.pathname.includes("submitfeed"))).toHaveLength(1);
-    expect(writes(calls)).toHaveLength(1);
-    expect(result.items.map((item) => item.route)).toEqual(["feed", "feed", "direct"]);
+    expect(result.strategy).toBe("direct");
+    expect(calls.filter((c) => c.url.pathname.includes("submitfeed"))).toHaveLength(0);
+    expect(writes(calls)).toHaveLength(3);
+    expect(result.items.map((item) => item.route)).toEqual(["direct", "direct", "direct"]);
+    expect(result.warnings.join(" ")).toContain("mix identifier kinds");
+  });
+});
+
+describe("listings.updateOffers - rejection detection hardening", () => {
+  it("a non-JSON 2xx body (plain text) carrying a rejection is a typed failure, even with verify:false", async () => {
+    const book = offerBook(
+      { "SKU-A1": { active: true, quantity: 1, price: 100 } },
+      {
+        writeReply: () => ({
+          status: 200,
+          body: "Error CT045: item cannot be reactivated with 0 inventory",
+        }),
+      },
+    );
+    const { client } = makeClient("ca", book.routes);
+    const result = await client.listings.updateOffers(
+      { identifier: spn("SKU-A1"), active: true, quantity: 0 },
+      { verify: false },
+    );
+    expect(result.items[0]?.status).toBe("failed");
+    expect(result.items[0]?.error).toBeInstanceOf(NeweggReactivationBlockedError);
+    expect(result).toMatchObject({ failedItemCount: 1, appliedItemCount: 0 });
+  });
+
+  it("a non-JSON 2xx body (XML) carrying a rejection is a typed failure, even with verify:false", async () => {
+    const book = offerBook(
+      { "SKU-A1": { active: true, quantity: 1, price: 100 } },
+      {
+        writeReply: () => ({
+          status: 200,
+          body: "<Errors><Error><Code>CT104</Code><Message>too large</Message></Error></Errors>",
+        }),
+      },
+    );
+    const { client } = makeClient("ca", book.routes);
+    const result = await client.listings.updateOffers(
+      { identifier: spn("SKU-A1"), sellingPrice: 500 },
+      { verify: false },
+    );
+    expect(result.items[0]?.status).toBe("failed");
+    expect(result.items[0]?.error).toBeInstanceOf(NeweggPriceChangeLimitError);
+    expect(result.appliedItemCount).toBe(0);
+  });
+
+  it("a JSON 2xx rejection with verify:false is failed, not accepted", async () => {
+    const book = offerBook(
+      { "SKU-A1": { active: true, quantity: 1, price: 100 } },
+      {
+        writeReply: () => ({
+          status: 200,
+          body: { UpdateInventoryAndPriceResult: { Result: "1", Code: "PDR-0016" } },
+        }),
+      },
+    );
+    const { client } = makeClient("ca", book.routes);
+    const result = await client.listings.updateOffers(
+      { identifier: spn("SKU-A1"), sellingPrice: 500 },
+      { verify: false },
+    );
+    expect(result.items[0]?.status).toBe("failed");
+    expect(result.items[0]?.errorCode).toBe("PDR-0016");
+  });
+
+  it.each([
+    [
+      "JSON",
+      (sku: string): unknown => ({
+        UpdateInventoryAndPriceResult: {
+          Result: "1",
+          SellerPartNumber: sku,
+          ItemNumber: `9SI-${sku}`,
+        },
+      }),
+    ],
+    ["plain text", (sku: string): unknown => `Updated ${sku} (9SI-${sku}) successfully`],
+  ] as Array<[string, (sku: string) => unknown]>)(
+    "an echoed SKU that looks like a code (%s body) is not a rejection",
+    async (_shape, makeBody) => {
+      const sku = "X-CT104-Y";
+      const book = offerBook(
+        { [sku]: { active: true, quantity: 1, price: 100 } },
+        { writeReply: () => ({ status: 200, body: makeBody(sku) as never }) },
+      );
+      const { client } = makeClient("ca", book.routes);
+      const result = await client.listings.updateOffers({
+        identifier: spn(sku),
+        quantity: 2,
+      });
+      expect(result.items[0]).toMatchObject({ status: "verified" });
+      expect(result.items[0]?.error).toBeUndefined();
+      expect(result.failedItemCount).toBe(0);
+    },
+  );
+
+  it("a typed code later in a multi-entry error array still yields the typed error", async () => {
+    const body = [
+      { Code: "CT007", Message: "some other problem" },
+      { Code: "CT104", Message: "Price change too large." },
+    ];
+    const book = offerBook(
+      { "SKU-A1": { active: true, quantity: 1, price: 100 } },
+      { apply: false, writeReply: () => ({ status: 400, body }) },
+    );
+    const { client } = makeClient("ca", book.routes);
+    const result = await client.listings.updateOffers({
+      identifier: spn("SKU-A1"),
+      sellingPrice: 500,
+    });
+    expect(result.items[0]?.error).toBeInstanceOf(NeweggPriceChangeLimitError);
+    expect(result.items[0]?.errorCode).toBe("CT104");
+  });
+
+  it("parseUpstreamError scans every entry (first non-typed, last CT045 / PDR-0016)", () => {
+    const err = parseUpstreamError(
+      400,
+      JSON.stringify([
+        { Code: "CT007", Message: "x" },
+        { Code: "CT008", Message: "y" },
+        { Code: "ct045", Message: "z" },
+      ]),
+      new Headers(),
+    );
+    expect(err).toBeInstanceOf(NeweggReactivationBlockedError);
+    expect(err.neweggErrorCode).toBe("CT045");
+    const plain = parseUpstreamError(
+      400,
+      JSON.stringify([
+        { Code: "CT007", Message: "x" },
+        { Code: "CT008", Message: "y" },
+      ]),
+      new Headers(),
+    );
+    expect(plain).toBeInstanceOf(NeweggApiError);
+    expect(plain).not.toBeInstanceOf(NeweggReactivationBlockedError);
+    expect(plain).not.toBeInstanceOf(NeweggPriceChangeLimitError);
+  });
+});
+
+describe("listings.updateOffers - caller abort mid-batch", () => {
+  it("throws OfferUpdateAbortedError carrying the outcomes of writes that already landed", async () => {
+    const book = offerBook({
+      "SKU-A1": { active: true, quantity: 1, price: 10 },
+      "SKU-A2": { active: true, quantity: 1, price: 10 },
+      "SKU-A3": { active: true, quantity: 1, price: 10 },
+    });
+    const mock = createMockFetch(book.routes);
+    const controller = new AbortController();
+    let writeCount = 0;
+    const fetchWithAbort: typeof globalThis.fetch = async (input, init) => {
+      const isWrite = (init?.method ?? "GET").toUpperCase() === "PUT";
+      if (isWrite && ++writeCount === 2) {
+        // The caller gives up while the second write is in flight.
+        controller.abort();
+        throw new DOMException("This operation was aborted", "AbortError");
+      }
+      return mock.fetch(input, init);
+    };
+    const { client } = makeClient("ca", [], { fetch: fetchWithAbort });
+    const error = await client.listings
+      .updateOffers(
+        [
+          { identifier: spn("SKU-A1"), quantity: 5 },
+          { identifier: spn("SKU-A2"), quantity: 6 },
+          { identifier: spn("SKU-A3"), quantity: 7 },
+        ],
+        { concurrency: 1, signal: controller.signal },
+      )
+      .catch((err: unknown) => err);
+
+    expect(error).toBeInstanceOf(OfferUpdateAbortedError);
+    const aborted = error as OfferUpdateAbortedError;
+    expect((aborted.cause as DOMException).name).toBe("AbortError");
+    expect(aborted.retryable).toBe(false);
+    const partial = aborted.partialResult;
+    // The first write landed and was verified: its outcome is NOT lost.
+    expect(partial.items.map((item) => [item.identifier.value, item.status])).toEqual([
+      ["SKU-A1", "verified"],
+      ["SKU-A2", "unknown"],
+      ["SKU-A3", "not_sent"],
+    ]);
+    expect(partial).toMatchObject({
+      appliedItemCount: 1,
+      unresolvedItemCount: 1,
+      notSentItemCount: 1,
+      failedItemCount: 0,
+      submittedItemCount: 3,
+    });
+    expect(book.offers["SKU-A1"]?.quantity).toBe(5);
+    expect(book.offers["SKU-A3"]?.quantity).toBe(1);
+    expect(aborted.toJSON()).toMatchObject({ itemCount: 3, notSentItemCount: 1 });
+  });
+
+  it("an already-aborted signal sends nothing and reports every item as not_sent", async () => {
+    const book = offerBook({ "SKU-A1": { active: true, quantity: 1, price: 10 } });
+    const { client, calls } = makeClient("ca", book.routes);
+    const controller = new AbortController();
+    controller.abort();
+    const error = await client.listings
+      .updateOffers({ identifier: spn("SKU-A1"), quantity: 2 }, { signal: controller.signal })
+      .catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(OfferUpdateAbortedError);
+    expect((error as OfferUpdateAbortedError).partialResult.items[0]?.status).toBe("not_sent");
+    expect(writes(calls)).toHaveLength(0);
   });
 });

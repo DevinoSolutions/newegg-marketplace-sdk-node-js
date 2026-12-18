@@ -133,7 +133,7 @@ const PRICE_CHANGE_LIMIT_CODES: ReadonlySet<string> = new Set(["CT104", "CT114",
  * CT104 / CT114 / PDR-0016 -> {@link NeweggPriceChangeLimitError}), else undefined. Matching is on
  * the exact code, case-insensitively and ignoring surrounding whitespace.
  */
-export function typedErrorForCode(
+function typedErrorForCode(
   code: string | undefined,
   message: string,
   init: NeweggErrorInit = {},
@@ -231,13 +231,76 @@ export function parseUpstreamError(
       (code === "InternalError" ||
         lowerMessage.includes("please try again") ||
         lowerMessage.includes("currently unavailable")));
-  const typed = typedErrorForCode(code, `Newegg API request failed (HTTP ${status}, ${code}).`, {
-    ...base,
-    retryable: false,
-  });
-  if (typed) return typed;
+  // Scan EVERY entry: Newegg can list several errors and the typed one need not be first.
+  for (const entry of entries) {
+    const typed = typedErrorForCode(
+      entry.code,
+      `Newegg API request failed (HTTP ${status}, ${entry.code}).`,
+      { ...base, retryable: false },
+    );
+    if (typed) return typed;
+  }
   return new NeweggApiError(
     `Newegg API request failed (HTTP ${status}${code ? `, ${code}` : ""}).`,
     { ...base, retryable },
   );
+}
+
+const TYPED_CODE_IN_TEXT = /(?<![A-Za-z0-9-])(CT045|CT104|CT114|PDR-0016)(?![A-Za-z0-9-])/gi;
+const CODE_KEYS: ReadonlySet<string> = new Set(["code", "errorcode"]);
+
+function collectJsonCodes(value: unknown, out: string[], depth: number): void {
+  if (depth > 8) return;
+  if (Array.isArray(value)) {
+    for (const item of value) collectJsonCodes(item, out, depth + 1);
+    return;
+  }
+  if (!isRecord(value)) return;
+  for (const [key, child] of Object.entries(value)) {
+    if (
+      CODE_KEYS.has(key.toLowerCase()) &&
+      (typeof child === "string" || typeof child === "number")
+    ) {
+      out.push(String(child));
+    } else {
+      collectJsonCodes(child, out, depth + 1);
+    }
+  }
+}
+
+/**
+ * The typed error for a typed Newegg code (CT045, CT104, CT114, PDR-0016) reported inside ANY
+ * response body (typically a 2xx that carries a partial rejection): JSON object/array, XML or
+ * plain text. The code is read from the body's error fields only, never from arbitrary values: a
+ * JSON `Code` / `ErrorCode` property at any depth, an XML `<Code>` element, or, for a body that is
+ * plain text, a standalone token (so an echoed SKU such as `X-CT104-Y` is not a rejection).
+ */
+export function typedErrorInBody(
+  bodyText: string | undefined,
+  message: (code: string) => string,
+  init: NeweggErrorInit = {},
+): NeweggError | undefined {
+  const text = (bodyText ?? "").trim();
+  if (text === "") return undefined;
+  let codes: string[] = [];
+  let structured = false;
+  if (text.startsWith("{") || text.startsWith("[")) {
+    try {
+      collectJsonCodes(JSON.parse(text), codes, 0);
+      structured = true;
+    } catch {
+      // Not valid JSON despite the leading brace: treat it as plain text below.
+    }
+  } else if (text.startsWith("<")) {
+    codes = parseXmlErrors(text).flatMap((entry) => (entry.code === undefined ? [] : [entry.code]));
+    structured = true;
+  }
+  if (!structured) {
+    codes = [...text.matchAll(TYPED_CODE_IN_TEXT)].map((match) => match[1] ?? "");
+  }
+  for (const code of codes) {
+    const typed = typedErrorForCode(code, message(code.trim().toUpperCase()), init);
+    if (typed) return typed;
+  }
+  return undefined;
 }

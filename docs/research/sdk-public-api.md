@@ -2388,8 +2388,8 @@ export interface PreviewUpdateOffersOptions {
 }
 export interface OfferUpdatePreview {
   marketplace: NeweggMarketplace;
-  strategy: "direct" | "feed" | "mixed";
-  normalizedUpdates: NormalizedOfferUpdate[]; // post-dedup (last write wins on the identifier)
+  strategy: "direct" | "feed";
+  normalizedUpdates: NormalizedOfferUpdate[]; // post-dedup: fields merged per identifier, later value wins per field
   deduplicated: Array<{ keptInputIndex: number; droppedInputIndexes: number[] }>;
   plannedFeedCount: number;
   warnings: string[]; // e.g. activation without quantity (CT045), price changes ~20%+
@@ -2401,7 +2401,7 @@ export interface OfferUpdateOutcome {
   inputIndex: number;
   identifier: ItemIdentifier;
   route: "direct" | "feed";
-  status: OfferOutcomeStatus;
+  status: OfferOutcomeStatus; // "not_sent" only on OfferUpdateAbortedError.partialResult
   requested: OfferFields;
   observed?: OfferFields; // read-back values (direct)
   mismatches?: OfferField[]; // status "unverified": requested fields the read-back does not show
@@ -2414,9 +2414,11 @@ export interface OfferUpdateResult {
   operationId: string;
   correlationId: string;
   marketplace: NeweggMarketplace;
-  strategy: "direct" | "feed" | "mixed";
-  submittedItemCount: number;
-  appliedItemCount: number; // verified + accepted + submitted
+  strategy: "direct" | "feed";
+  submittedItemCount: number; // offers after de-duplication
+  appliedItemCount: number; // verified + accepted (direct writes only; a feed record is NOT applied)
+  feedPendingItemCount: number; // status "submitted": accepted into a feed, verdict via feeds.getResult
+  notSentItemCount: number; // only non-zero on a partial (aborted) result
   failedItemCount: number;
   unresolvedItemCount: number; // unverified + unknown
   deduplicatedItemCount: number;
@@ -2432,6 +2434,10 @@ export interface OfferUpdateResult {
 //     tooling; ASSUMPTION for Newegg): the API refuses a price change of ~20%+. Needs the Seller Portal
 //     or smaller steps. Mapped for EVERY write that goes through the HTTP core (updateItem, pricing.update,
 //     updateOffers), not only updateOffers.
+//   OfferUpdateAbortedError (code "offer_update_aborted") — the caller aborted updateOffers part-way.
+//     Writes that already landed are not undone, so `partialResult: OfferUpdateResult` carries every
+//     item: finished items keep their status, the item(s) in flight are "unknown" (re-read them), items
+//     never sent are "not_sent"; `cause` is the original abort.
 // A feed submission follows ADR 0004: an ambiguous failure throws IndeterminateFeedSubmissionError
 // (payloadHash, correlationId, marketplace); an identical resubmission is refused by the OperationStore.
 
@@ -3135,14 +3141,22 @@ export interface ShippingLabelsApi {
     that sat out of stock (CT045). Newegg.ca and Business only; US throws
     `UnsupportedMarketplaceOperationError` before any request (`platform/offer-update.ts`). Strategy is
     `direct | feed | auto` (ADR 0003) but defaults to `direct`: the feed route has no live proof. Updates are
-    validated (strict Zod), de-duplicated last-write-wins on the identifier (a later update REPLACES an
-    earlier one) and written one request per item (≤100 per call, concurrency 2). Assignments are absolute, so
+    validated (strict Zod), merged per identifier (updates for the same item are combined field by field,
+    the later value wins per field, so nothing is silently dropped) and written one request per item (≤100
+    per call, concurrency 2; one at a time when the call mixes identifier kinds, because the same offer
+    could then be named twice; `auto` keeps such a call all-direct instead of splitting it across a feed and
+    direct PUTs, so unlike `inventory.updateMany` an offer update is never reported as "mixed"). Assignments are absolute, so
     the direct-operation retry applies (ADR 0004); an ambiguous failure is read back and reported as `verified`
     or `unknown`. By default each write is read back through `inventory.getItem` + `pricing.get`:
     `unverified` + `mismatches` flags what Newegg silently ignored (a deactivated item, or Inventory dropped
     while activating, contracts §6.2). CT045 and the ~20% price safeguard (CT104 / CT114 / PDR-0016) surface as
     `NeweggReactivationBlockedError` / `NeweggPriceChangeLimitError` on the failed item (never swallowed, never
-    retried); an error code inside a 2xx body is treated the same. The feed route follows ADR 0004
+    retried); a typed code inside a 2xx body is treated the same, whatever its shape (JSON `Code` /
+    `ErrorCode` field, XML `<Code>`, or a standalone token in a plain-text body; an echoed SKU that merely
+    contains a code is not a rejection), also with `verify: false`. `parseUpstreamError` scans every entry
+    of a multi-entry error body, not just the first. A feed record that was only submitted is counted in
+    `feedPendingItemCount`, never in `appliedItemCount`. If the caller aborts mid-batch the call throws
+    `OfferUpdateAbortedError` with the per-item outcomes gathered so far. The feed route follows ADR 0004
     (`IndeterminateFeedSubmissionError`, OperationStore ledger). The MCP has NO tool for this yet (it would need
     the preview→apply flow of ADR 0005); the live suite may never name `updateOffers` / `previewUpdateOffers`
     (`check:live-readonly`). It replaces the read path of the hand-rolled helper with `inventory.getItem` +

@@ -15,8 +15,8 @@ import type {
   UpdateOffersOptions,
 } from "../types.js";
 import type { HttpResult, NeweggHttpClient } from "../client/http.js";
-import { NeweggApiError, NeweggError } from "../errors/index.js";
-import { typedErrorForCode } from "../errors/parse-upstream.js";
+import { NeweggApiError, NeweggError, OfferUpdateAbortedError } from "../errors/index.js";
+import { typedErrorInBody } from "../errors/parse-upstream.js";
 import { Operation } from "../client/operations.js";
 import { INVENTORY_FEED_MAX_RECORDS } from "../feeds/constants.js";
 import { SUBMIT_FEED_PATH, submitLedgeredFeedChunk } from "../feeds/submit-core.js";
@@ -41,8 +41,11 @@ import {
   validateOfferUpdates,
 } from "./offers.js";
 
-/** Newegg error codes that a 2xx body can also carry (a partially applied update). */
-const REJECTION_CODE_PATTERN = /\b(CT045|CT104|CT114|PDR-0016)\b/i;
+interface FeedSink {
+  items: OfferUpdateOutcome[];
+  feedJobs: FeedJobSummary[];
+  rateLimit?: RateLimitInfo;
+}
 
 interface Plan {
   normalized: NormalizedOfferUpdate[];
@@ -87,7 +90,7 @@ export class OfferUpdater {
     const warnings = [...decision.warnings, ...offerUpdateWarnings(dedup.deduped)];
     if (dedup.deduplicatedItemCount > 0) {
       warnings.push(
-        `${dedup.deduplicatedItemCount} duplicate update(s) were removed (last write wins; a later update replaces an earlier one for the same item).`,
+        `${dedup.deduplicatedItemCount} duplicate update(s) were merged (updates for the same item are combined field by field; a later value wins per field).`,
       );
     }
     if (decision.feed.length > 0) {
@@ -145,29 +148,71 @@ export class OfferUpdater {
     const correlationId = options.correlationId ?? randomUUID();
     const operationId = randomUUID();
     const verify = options.verify ?? true;
+    const sink: FeedSink = { items: [], feedJobs: [] };
     let rateLimit: RateLimitInfo | undefined;
-    const items: OfferUpdateOutcome[] = [];
-    let feedJobs: FeedJobSummary[] | undefined;
+    const direct: OfferUpdateOutcome[] = [];
+    let aborted: unknown;
 
-    // Feeds first: an indeterminate feed submission throws before any direct write has happened.
-    if (plan.decision.feed.length > 0) {
-      const submitted = await this.#submitFeeds(plan.decision.feed, correlationId, options);
-      feedJobs = submitted.feedJobs;
-      items.push(...submitted.items);
-      rateLimit = submitted.rateLimit ?? rateLimit;
+    try {
+      // Feeds first: an indeterminate feed submission throws before any direct write has happened.
+      if (plan.decision.feed.length > 0) {
+        await this.#submitFeeds(plan.decision.feed, correlationId, options, sink);
+        rateLimit = sink.rateLimit ?? rateLimit;
+      }
+    } catch (err) {
+      if (!isAbortError(err)) throw err;
+      aborted = err;
     }
 
-    const direct = await mapWithConcurrency(
-      plan.decision.direct,
-      options.concurrency ?? DEFAULT_OFFER_WRITE_CONCURRENCY,
-      async (update) => {
-        const written = await this.#writeOne(update, verify, correlationId, options);
-        rateLimit = written.rateLimit ?? rateLimit;
-        return written.outcome;
-      },
-    );
-    items.push(...direct);
+    if (aborted === undefined) {
+      // Items named by more than one identifier kind could be the same offer: one PUT at a time.
+      const concurrency = plan.decision.mixedIdentifierKinds
+        ? 1
+        : (options.concurrency ?? DEFAULT_OFFER_WRITE_CONCURRENCY);
+      await mapWithConcurrency(plan.decision.direct, concurrency, async (update) => {
+        // Once the caller has aborted, nothing further is sent (the outcome is filled in below).
+        if (aborted !== undefined || options.signal?.aborted === true) return;
+        try {
+          const written = await this.#writeOne(update, verify, correlationId, options);
+          rateLimit = written.rateLimit ?? rateLimit;
+          direct.push(written.outcome);
+        } catch (err) {
+          if (!isAbortError(err)) throw err;
+          aborted = err;
+          // The write may have landed before the abort: never claim otherwise.
+          direct.push({
+            inputIndex: update.inputIndex,
+            identifier: update.identifier,
+            route: "direct",
+            status: "unknown",
+            requested: requestedFields(update),
+            message:
+              "The call was aborted while this offer was being written; the write may or may not " +
+              "have landed. Re-read it (inventory.getItem + pricing.get) before retrying.",
+          });
+        }
+      });
+    }
+
+    const feedKeys = new Set(plan.decision.feed.map((update) => update.inputIndex));
+    const items: OfferUpdateOutcome[] = [...sink.items, ...direct];
+    const have = new Set(items.map((item) => item.inputIndex));
+    for (const update of plan.deduped) {
+      if (have.has(update.inputIndex)) continue;
+      items.push({
+        inputIndex: update.inputIndex,
+        identifier: update.identifier,
+        route: feedKeys.has(update.inputIndex) ? "feed" : "direct",
+        status: "not_sent",
+        requested: requestedFields(update),
+        message: "The call was aborted before this offer was sent; nothing was written for it.",
+      });
+    }
     items.sort((a, b) => a.inputIndex - b.inputIndex);
+    // Skipped because the signal was already aborted (no request threw): still an abort.
+    if (aborted === undefined && items.some((item) => item.status === "not_sent")) {
+      aborted = options.signal?.reason ?? new DOMException("Aborted", "AbortError");
+    }
 
     const count = (...statuses: OfferUpdateOutcome["status"][]): number =>
       items.filter((item) => statuses.includes(item.status)).length;
@@ -190,36 +235,52 @@ export class OfferUpdater {
           "(inventory.getItem + pricing.get) before trusting or retrying; the price read can lag the write by about a minute.",
       );
     }
-    return {
+    const feedPendingItemCount = count("submitted");
+    if (feedPendingItemCount > 0) {
+      warnings.push(
+        `${feedPendingItemCount} offer(s) were only submitted in a feed: they are NOT applied ` +
+          "until feeds.getResult reports each record.",
+      );
+    }
+    const result: OfferUpdateResult = {
       operationId,
       correlationId,
       marketplace,
       strategy: plan.decision.resolved,
       submittedItemCount: plan.deduped.length,
-      appliedItemCount: count("verified", "accepted", "submitted"),
+      appliedItemCount: count("verified", "accepted"),
+      feedPendingItemCount,
+      notSentItemCount: count("not_sent"),
       failedItemCount,
       unresolvedItemCount,
       deduplicatedItemCount: plan.deduplicatedItemCount,
-      ...(feedJobs === undefined ? {} : { feedJobs }),
+      ...(sink.feedJobs.length === 0 ? {} : { feedJobs: sink.feedJobs }),
       items,
       warnings,
       rateLimit,
     };
+    if (aborted !== undefined) {
+      result.warnings.push(
+        "The call was aborted part-way: finished items keep their status, the item(s) in flight " +
+          "are unknown and the rest are not_sent. Writes that already landed are not undone.",
+      );
+      throw new OfferUpdateAbortedError(
+        `listings.updateOffers was aborted after ${items.length - result.notSentItemCount} of ` +
+          `${items.length} offer(s) were attempted; see partialResult for each item.`,
+        result,
+        { correlationId, cause: aborted },
+      );
+    }
+    return result;
   }
 
   async #submitFeeds(
     feedUpdates: NormalizedOfferUpdate[],
     correlationId: string,
     options: UpdateOffersOptions,
-  ): Promise<{
-    items: OfferUpdateOutcome[];
-    feedJobs: FeedJobSummary[];
-    rateLimit?: RateLimitInfo;
-  }> {
+    sink: FeedSink,
+  ): Promise<void> {
     const { adapter } = this.#http;
-    const items: OfferUpdateOutcome[] = [];
-    const feedJobs: FeedJobSummary[] = [];
-    let rateLimit: RateLimitInfo | undefined;
     const parts = chunk(feedUpdates, INVENTORY_FEED_MAX_RECORDS);
     for (let chunkIndex = 0; chunkIndex < parts.length; chunkIndex++) {
       const part = parts[chunkIndex] ?? [];
@@ -236,10 +297,14 @@ export class OfferUpdater {
         correlationId,
         options,
       });
-      feedJobs.push({ requestId: job.requestId, status: job.status, itemCount: job.itemCount });
-      rateLimit = chunkRate ?? rateLimit;
+      sink.feedJobs.push({
+        requestId: job.requestId,
+        status: job.status,
+        itemCount: job.itemCount,
+      });
+      sink.rateLimit = chunkRate ?? sink.rateLimit;
       for (const update of part) {
-        items.push({
+        sink.items.push({
           inputIndex: update.inputIndex,
           identifier: update.identifier,
           route: "feed",
@@ -249,7 +314,6 @@ export class OfferUpdater {
         });
       }
     }
-    return { items, feedJobs, rateLimit };
   }
 
   /** Reads the requested fields back: inventory (active, quantity) and price (sellingPrice). */
@@ -361,22 +425,23 @@ export class OfferUpdater {
     }
 
     // A 2xx body can still carry a rejection (a partially applied update): surface it typed.
-    const rejection = REJECTION_CODE_PATTERN.exec(JSON.stringify(result.json ?? null))?.[1];
-    if (rejection !== undefined) {
-      const typed = typedErrorForCode(
-        rejection,
-        `Newegg accepted the request but reported ${rejection.toUpperCase()}; other fields may have been applied.`,
-        { correlationId, httpStatus: result.status },
-      );
+    // The body is scanned in whatever shape it has (JSON, XML or plain text), by its error fields.
+    const rejected = typedErrorInBody(
+      result.bodyText,
+      (code) =>
+        `Newegg accepted the request but reported ${code}; other fields may have been applied.`,
+      { correlationId, httpStatus: result.status },
+    );
+    if (rejected !== undefined) {
       const observed = verify ? await settle() : undefined;
       return {
         outcome: {
           ...base,
           status: "failed",
           ...(observed === undefined ? {} : { observed }),
-          errorCode: typed?.neweggErrorCode,
-          message: typed?.message,
-          ...(typed === undefined ? {} : { error: typed }),
+          errorCode: rejected.neweggErrorCode,
+          message: rejected.message,
+          error: rejected,
         },
         rateLimit: result.rateLimit,
       };
