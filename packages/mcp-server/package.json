@@ -8,7 +8,7 @@
     "url": "git+https://github.com/DevinoSolutions/newegg-marketplace-sdk-node-js.git",
     "directory": "packages/mcp-server"
   },
-  "homepage": "https://github.com/DevinoSolutions/newegg-marketplace-sdk-node-js/tree/main/packages/mcp-server#readme",
+  "homepage": "https://docs.joinmarka.com/docs/sdks/newegg-mcp",
   "bugs": {
     "url": "https://github.com/DevinoSolutions/newegg-marketplace-sdk-node-js/issues"
   },
@@ -22,7 +22,13 @@
     "mcp",
     "model-context-protocol",
     "inventory",
-    "marka"
+    "marka",
+    "mcp-server",
+    "api",
+    "typescript",
+    "nodejs",
+    "seller",
+    "newegg-marketplace"
   ],
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

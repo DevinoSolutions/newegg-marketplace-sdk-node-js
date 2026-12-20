@@ -17,6 +17,8 @@ constraint is enforced in handler code.
 
 > Part of [Marka](https://joinmarka.com). This is an unofficial community SDK and is not affiliated with, endorsed by, or sponsored by Newegg.
 
+> **Documentation:** [https://docs.joinmarka.com/docs/sdks/newegg-mcp](https://docs.joinmarka.com/docs/sdks/newegg-mcp) · [all Marka SDKs](https://docs.joinmarka.com/docs/sdks)
+
 ## Requirements
 
 - Node.js >= 22.12.0, ESM only.
@@ -252,6 +254,8 @@ is not surfaced in the tool's output.
 
 Full threat model, mitigations, and deployment checklists (including the multi-instance
 `PreviewStore` note for Redis/DB backing) are in the repository at `docs/mcp-security.md`.
+
+Prefer not to write the integration yourself? Marka (https://joinmarka.com) is the hosted product from the same team.
 
 ## License
 
