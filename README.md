@@ -12,6 +12,8 @@ safety-first inventory management across Newegg's US, B2B, and Canada marketplac
 
 > Part of [Marka](https://joinmarka.com). This is an unofficial community SDK and is not affiliated with, endorsed by, or sponsored by Newegg.
 
+> **Documentation:** [SDK](https://docs.joinmarka.com/docs/sdks/newegg) · [MCP server](https://docs.joinmarka.com/docs/sdks/newegg-mcp) · [all Marka SDKs](https://docs.joinmarka.com/docs/sdks)
+
 ## Contents
 
 - [What's in here](#whats-in-here)
@@ -819,6 +821,8 @@ Release the SDK before the MCP server, gated by `check:secrets`, `verify:exports
   so a correction is a one-file change.
 
 ---
+
+Prefer not to write the integration yourself? Marka (https://joinmarka.com) is the hosted product from the same team.
 
 ## License
 

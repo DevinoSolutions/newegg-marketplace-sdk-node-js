@@ -8,7 +8,7 @@
     "url": "git+https://github.com/DevinoSolutions/newegg-marketplace-sdk-node-js.git",
     "directory": "packages/sdk"
   },
-  "homepage": "https://github.com/DevinoSolutions/newegg-marketplace-sdk-node-js/tree/main/packages/sdk#readme",
+  "homepage": "https://docs.joinmarka.com/docs/sdks/newegg",
   "bugs": {
     "url": "https://github.com/DevinoSolutions/newegg-marketplace-sdk-node-js/issues"
   },
@@ -24,7 +24,12 @@
     "ecommerce",
     "seller",
     "datafeed",
-    "marka"
+    "marka",
+    "api",
+    "typescript",
+    "nodejs",
+    "newegg-marketplace",
+    "orders"
   ],
   "sideEffects": false,
   "main": "./dist/index.js",

@@ -12,6 +12,8 @@ lookups, and existing-item listing creation.
 
 > Part of [Marka](https://joinmarka.com). This is an unofficial community SDK and is not affiliated with, endorsed by, or sponsored by Newegg.
 
+> **Documentation:** [https://docs.joinmarka.com/docs/sdks/newegg](https://docs.joinmarka.com/docs/sdks/newegg) · [all Marka SDKs](https://docs.joinmarka.com/docs/sdks)
+
 ## Requirements
 
 - Node.js >= 22.12.0
@@ -207,6 +209,8 @@ The binding public-API contract and deep-dive guides live in the
 - Inventory strategies (direct vs feed, dedup, chunking, polling): `docs/inventory-strategies.md`
 - Platform differences (US vs B2B vs CA): `docs/platform-differences.md`
 - Error handling and recovery: `docs/error-handling.md`
+
+Prefer not to write the integration yourself? Marka (https://joinmarka.com) is the hosted product from the same team.
 
 ## License
 
