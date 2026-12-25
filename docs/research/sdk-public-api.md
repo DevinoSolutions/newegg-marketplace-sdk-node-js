@@ -85,7 +85,7 @@ export interface NeweggClient {
   readonly catalog: CatalogApi; // read-only catalog resolution (Item Lookup Report, contracts §12)
   readonly reports: ReportsApi; // read-only settlement / daily inventory / daily price reports (contracts §17)
   readonly listings: ListingsApi; // WRITE: existing-item listing creation (ITEM_DATA&v2 feed, contracts §13) + combined active/quantity/price offer update (§6.4)
-  readonly volumeDiscounts: VolumeDiscountsApi; // volume-discount reads + WRITE via the VOLUME_DISCOUNT_DATA feed (contracts §22); update is Newegg.ca only
+  readonly volumeDiscounts: VolumeDiscountsApi; // volume-discount reads + WRITE via the VOLUME_DISCOUNT_DATA feed (contracts §22); update/remove (EXPERIMENTAL) are Newegg.ca only
   // UNOFFICIAL public storefront buy-box/offers reader (contracts §14). Unauthenticated,
   // read-only, no SLA — NOT part of the seller API. "us"/"ca" only; "b2b" throws
   // UnsupportedMarketplaceOperationError on call (never at construction).
@@ -2449,6 +2449,10 @@ export interface OfferUpdateResult {
 // unusable on Newegg.ca, §22.2) and is enabled for the Canadian marketplace only; other
 // marketplaces throw UnsupportedMarketplaceOperationError from previewUpdate/update.
 // An update REPLACES the item's whole discount. previewUpdate() is offline (zero network).
+// remove() is the EXPERIMENTAL counterpart: the same feed with VolumeActivation "False" (official Volume
+// Discount Feed page, contracts §22.5), never live-verified; previewRemove() is offline. There is no
+// separate delete endpoint. planVolumeDiscountReprice() (top-level export, pure, no network) orders the
+// writes when an item's price and volume discount change together (contracts §22.6).
 export interface GetVolumeDiscountInput {
   neweggItemNumber?: string; // wins when both are given
   sellerPartNumber?: string;
@@ -2510,6 +2514,53 @@ export interface VolumeDiscountUpdatePreview {
 export type VolumeDiscountUpdateOrNormalized =
   VolumeDiscountUpdate | NormalizedVolumeDiscountUpdate;
 
+// Removal of ALL tiers of one item (EXPERIMENTAL, contracts §22.5). At least one identifier.
+export interface VolumeDiscountRemoval {
+  neweggItemNumber?: string;
+  sellerPartNumber?: string; // <= 40 chars; send both identifiers when known
+}
+export interface NormalizedVolumeDiscountRemoval {
+  inputIndex: number;
+  neweggItemNumber?: string;
+  sellerPartNumber?: string;
+}
+// Accepts raw inputs OR the normalized output of a prior previewRemove (round-trip safe).
+export type VolumeDiscountRemovalOrNormalized =
+  VolumeDiscountRemoval | NormalizedVolumeDiscountRemoval;
+export interface VolumeDiscountRemovalPreview {
+  marketplace: NeweggMarketplace;
+  items: NormalizedVolumeDiscountRemoval[];
+  itemCount: number;
+  chunkCount: number;
+  warnings: string[]; // always starts with an EXPERIMENTAL notice
+  envelopes: unknown[]; // exactly what remove() submits (VolumeActivation "False", no DiscountSetting)
+}
+
+// planVolumeDiscountReprice(input): VolumeDiscountRepricePlan - PURE (no network, clock or mutation).
+// Cut: tiers (or the removal) first, then - only if the old discount exists and newPrice <= old tier 1 -
+// wait 11-16 min (Newegg refuses such a price with CT065 until the tiers are live), then the price.
+// Raise: price first, then the tiers. Throws NeweggValidationError when newTiers break the tier rules or
+// tier 1 is not strictly below newPrice. An empty newTiers means "end with no discount".
+export interface VolumeDiscountRepriceInput {
+  oldPrice: number;
+  oldTiers: ReadonlyArray<VolumeDiscountTier | VolumeDiscountTierSnapshot>; // [] = no discount; a snapshot's tiers work as-is
+  newPrice: number;
+  newTiers: ReadonlyArray<VolumeDiscountTier>; // [] = remove the discount
+}
+export type VolumeDiscountRepriceStep =
+  | { action: "writeTiers"; tiers: VolumeDiscountTier[]; note: string } // volumeDiscounts.update
+  | { action: "removeTiers"; note: string } // volumeDiscounts.remove (EXPERIMENTAL)
+  | { action: "writePrice"; price: number; note: string } // pricing.update
+  | { action: "waitForTiersLive"; minMinutes: number; maxMinutes: number; note: string }; // poll tryGet
+export interface VolumeDiscountRepricePlan {
+  direction: "cut" | "raise" | "unchanged";
+  steps: VolumeDiscountRepriceStep[]; // run in order; may be empty
+  warnings: string[];
+}
+export function planVolumeDiscountReprice(
+  input: VolumeDiscountRepriceInput,
+): VolumeDiscountRepricePlan;
+
 export interface VolumeDiscountsApi {
   get(input: GetVolumeDiscountInput, options?: RequestOptions): Promise<VolumeDiscountSnapshot>; // CT060 => NeweggApiError
   tryGet(
@@ -2523,6 +2574,15 @@ export interface VolumeDiscountsApi {
   // with feeds.getStatus / feeds.getResult; the discount is readable ~13 minutes after FINISHED.
   update(
     input: VolumeDiscountUpdateOrNormalized | VolumeDiscountUpdateOrNormalized[],
+    options?: RequestOptions,
+  ): Promise<FeedSubmission>;
+  previewRemove(
+    input: VolumeDiscountRemovalOrNormalized | VolumeDiscountRemovalOrNormalized[],
+  ): VolumeDiscountRemovalPreview; // offline; Newegg.ca only
+  // WRITE, EXPERIMENTAL: the same feed with VolumeActivation "False" removes every tier of each item.
+  // Poll feeds.getStatus / getResult, then confirm with tryGet (undefined once it is live, ~11-16 min).
+  remove(
+    input: VolumeDiscountRemovalOrNormalized | VolumeDiscountRemovalOrNormalized[],
     options?: RequestOptions,
   ): Promise<FeedSubmission>;
 }

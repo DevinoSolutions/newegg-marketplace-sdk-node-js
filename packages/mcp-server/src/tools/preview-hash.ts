@@ -24,6 +24,7 @@ import type {
   ServiceWriteKind,
   ShippingLabelKind,
   VolumeDiscountPreviewRecord,
+  VolumeDiscountRemovalPreviewRecord,
 } from "../preview-store/index.js";
 
 /** Bumped if the MAC input layout ever changes; part of the MAC input. */
@@ -151,12 +152,18 @@ export function hashPricePreview(
   });
 }
 
-/** Listing creations and volume-discount updates MAC their normalized items as stored. */
+/** Listing creations and volume-discount updates/removals MAC their normalized items as stored. */
 export function hashItemsPreview(
   seal: PreviewSeal,
-  kind: ListingPreviewRecord["kind"] | VolumeDiscountPreviewRecord["kind"],
+  kind:
+    | ListingPreviewRecord["kind"]
+    | VolumeDiscountPreviewRecord["kind"]
+    | VolumeDiscountRemovalPreviewRecord["kind"],
   marketplace: string,
-  items: ListingPreviewRecord["items"] | VolumeDiscountPreviewRecord["items"],
+  items:
+    | ListingPreviewRecord["items"]
+    | VolumeDiscountPreviewRecord["items"]
+    | VolumeDiscountRemovalPreviewRecord["items"],
 ): string {
   return mac(seal, { kind, marketplace, items });
 }
@@ -215,6 +222,7 @@ function expectedHash(key: Buffer, record: PreviewRecord): string {
       );
     case "listingCreate":
     case "volumeDiscountUpdate":
+    case "volumeDiscountRemove":
       return hashItemsPreview(seal, record.kind, record.marketplace, record.items);
     case "shippingLabelCreate":
     case "shippingLabelReprint":

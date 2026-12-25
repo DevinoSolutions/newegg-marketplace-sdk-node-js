@@ -5,6 +5,7 @@
  */
 import type {
   NeweggMarketplace,
+  NormalizedVolumeDiscountRemoval,
   NormalizedVolumeDiscountUpdate,
   VolumeDiscountTierSnapshot,
 } from "../types.js";
@@ -102,32 +103,53 @@ function money(value: number): string {
 
 /**
  * `VOLUME_DISCOUNT_DATA` JSON envelope for one chunk (§22.3). `VolumeActivation` is always
- * `"True"` (create/replace); the SDK never emits `"False"` (which would delete a discount).
+ * `"True"` (create/replace); `"False"` (delete) is only emitted by the separate removal builder.
  */
 export function buildVolumeDiscountEnvelope(items: NormalizedVolumeDiscountUpdate[]): unknown {
+  return volumeDiscountEnvelope(
+    items.map((item) => {
+      const info: Record<string, unknown> = {};
+      if (item.sellerPartNumber !== undefined) info.SellerPartNumber = item.sellerPartNumber;
+      if (item.neweggItemNumber !== undefined) info.NeweggItemNumber = item.neweggItemNumber;
+      info.VolumeActivation = "True";
+      info.DiscountSetting = {
+        Tier: item.tiers.map((tier) => ({
+          Priority: String(tier.priority),
+          Quantity: String(tier.quantity),
+          SellingPrice: money(tier.sellingPrice),
+          EnableFreeShipping: tier.freeShipping ? "1" : "0",
+        })),
+      };
+      return info;
+    }),
+  );
+}
+
+/**
+ * `VOLUME_DISCOUNT_DATA` removal envelope for one chunk (§22.5): each item is just its identifier(s)
+ * plus `VolumeActivation: "False"` - no `DiscountSetting`, exactly as the official Volume Discount
+ * Feed page shows. EXPERIMENTAL: not exercised against a live account.
+ */
+export function buildVolumeDiscountRemovalEnvelope(
+  items: NormalizedVolumeDiscountRemoval[],
+): unknown {
+  return volumeDiscountEnvelope(
+    items.map((item) => {
+      const info: Record<string, unknown> = {};
+      if (item.sellerPartNumber !== undefined) info.SellerPartNumber = item.sellerPartNumber;
+      if (item.neweggItemNumber !== undefined) info.NeweggItemNumber = item.neweggItemNumber;
+      info.VolumeActivation = "False";
+      return info;
+    }),
+  );
+}
+
+function volumeDiscountEnvelope(itemInfos: Record<string, unknown>[]): unknown {
   return {
     NeweggEnvelope: {
       Header: { DocumentVersion: VOLUME_DISCOUNT_DOCUMENT_VERSION },
       MessageType: VOLUME_DISCOUNT_MESSAGE_TYPE,
-      Message: {
-        VolumeDiscountList: {
-          ItemVolumeDiscountInfo: items.map((item) => {
-            const info: Record<string, unknown> = {};
-            if (item.sellerPartNumber !== undefined) info.SellerPartNumber = item.sellerPartNumber;
-            if (item.neweggItemNumber !== undefined) info.NeweggItemNumber = item.neweggItemNumber;
-            info.VolumeActivation = "True";
-            info.DiscountSetting = {
-              Tier: item.tiers.map((tier) => ({
-                Priority: String(tier.priority),
-                Quantity: String(tier.quantity),
-                SellingPrice: money(tier.sellingPrice),
-                EnableFreeShipping: tier.freeShipping ? "1" : "0",
-              })),
-            };
-            return info;
-          }),
-        },
-      },
+      Message: { VolumeDiscountList: { ItemVolumeDiscountInfo: itemInfos } },
     },
   };
 }

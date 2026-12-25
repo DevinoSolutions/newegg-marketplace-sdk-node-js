@@ -74,6 +74,11 @@ const VOLUME_ITEM = {
   ],
 };
 
+const REMOVE_ITEM = {
+  neweggItemNumber: "9SIAFAKE0000001",
+  sellerPartNumber: "FAKE-SKU-1",
+};
+
 /** First element of a stored list; the tamper cases fail loudly when it is missing. */
 function first<T>(list: T[]): T {
   const head = list[0];
@@ -160,6 +165,17 @@ const CASES: TamperCase[] = [
     apply: "newegg_volume_discount_apply_update",
     tamper: (stored) => {
       first(first(stored.items).tiers).sellingPrice = 1;
+    },
+    isWrite: (call) => call.method === "POST" && call.url.pathname.includes("submitfeed"),
+  },
+  {
+    // Removal (EXPERIMENTAL): the stored identifiers decide WHICH item loses its whole discount.
+    name: "volume discount removal",
+    routes: [listingSubmitRoute],
+    preview: ["newegg_volume_discount_preview_remove", { items: [{ ...REMOVE_ITEM }] }],
+    apply: "newegg_volume_discount_apply_remove",
+    tamper: (stored) => {
+      first(stored.items).neweggItemNumber = "9SIAFAKE0000002";
     },
     isWrite: (call) => call.method === "POST" && call.url.pathname.includes("submitfeed"),
   },

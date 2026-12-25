@@ -89,7 +89,7 @@ const normalizedItemSchema = z.object({
   tiers: z.array(normalizedTierSchema),
 });
 
-const feedJobSchema = z.object({
+export const feedJobSchema = z.object({
   requestId: z.string(),
   requestType: z.string(),
   status: feedRequestStatusSchema,
@@ -97,7 +97,7 @@ const feedJobSchema = z.object({
   chunkIndex: z.number().int(),
 });
 
-const itemAssignmentSchema = z.object({
+export const itemAssignmentSchema = z.object({
   inputIndex: z.number().int(),
   requestId: z.string(),
   chunkIndex: z.number().int(),

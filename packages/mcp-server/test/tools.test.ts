@@ -83,6 +83,8 @@ describe("tools/list", () => {
     expect(names).not.toContain("newegg_volume_discount_preview_update");
     expect(names).not.toContain("newegg_listing_apply_create");
     expect(names).not.toContain("newegg_volume_discount_apply_update");
+    expect(names).not.toContain("newegg_volume_discount_preview_remove");
+    expect(names).not.toContain("newegg_volume_discount_apply_remove");
     expect(names).not.toContain("newegg_pricing_preview_update");
     expect(names).not.toContain("newegg_pricing_apply_update");
     expect(
@@ -90,10 +92,10 @@ describe("tools/list", () => {
     ).toEqual([]);
   });
 
-  it("adds the write tools when writes are enabled (61 tools)", async () => {
+  it("adds the write tools when writes are enabled (63 tools)", async () => {
     const tools = await listTools(makeEnv({ NEWEGG_MCP_ALLOW_WRITES: "true" }));
     const names = tools.map((tool) => tool.name);
-    expect(names).toHaveLength(61);
+    expect(names).toHaveLength(63);
     // Every preview has its apply twin, and both exist only with writes (T-6103).
     expect(names).toContain("newegg_inventory_preview_update");
     expect(names).toContain("newegg_inventory_apply_update");
@@ -101,6 +103,8 @@ describe("tools/list", () => {
     expect(names).toContain("newegg_listing_apply_create");
     expect(names).toContain("newegg_volume_discount_preview_update");
     expect(names).toContain("newegg_volume_discount_apply_update");
+    expect(names).toContain("newegg_volume_discount_preview_remove");
+    expect(names).toContain("newegg_volume_discount_apply_remove");
     expect(names).toContain("newegg_pricing_preview_update");
     expect(names).toContain("newegg_pricing_apply_update");
     // RMA / courtesy-refund writes (contracts §20): a preview and an apply tool per operation.

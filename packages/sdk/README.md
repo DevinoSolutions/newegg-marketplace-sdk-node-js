@@ -154,6 +154,9 @@ tlsCa, tlsPinnedCertSha256 }` opts in to explicit FTPS (Newegg's certificate is 
 - **`client.volumeDiscounts`** - reads `get`, `tryGet` (Get Volume Discount is a `PUT`, still a read);
   `previewUpdate` (offline) and **`update`** (write): set 1-3 quantity tiers per item through a
   `VOLUME_DISCOUNT_DATA` feed. Newegg.ca only for writes; an update replaces the item's whole discount.
+  **`previewRemove` / `remove`** (EXPERIMENTAL, never live-verified) clear every tier of an item through the same
+  feed with `VolumeActivation` `False`. The pure helper **`planVolumeDiscountReprice`** orders the writes when
+  price and tiers change together: tiers first on a price cut (wait ~11-16 min, `CT065`), price first on a raise.
 - **`client.reference`** - read-only: `getSellerStatus`, `listIndustries`, `listSubcategories`,
   `listSubcategoryProperties`, `listPropertyValues` (requires `subcategoryId`).
 - **`client.sbn`** - read-only Shipped-by-Newegg inbound shipments: `listShipments`,

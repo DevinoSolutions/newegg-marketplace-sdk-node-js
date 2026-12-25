@@ -181,6 +181,16 @@ const FORBIDDEN: ReadonlyArray<{ re: RegExp; why: string }> = [
     re: /volumeDiscounts\s*\??\.\s*(preview)?update\s*\(/,
     why: "volumeDiscounts.update (volume discount write)",
   },
+  // Removal (VolumeActivation False through the same feed) is a write too: the SDK call and the raw
+  // activation marker are both listed so neither can land in a live test.
+  {
+    re: /volumeDiscounts\s*\??\.\s*(preview)?remove\s*\(/i,
+    why: "volumeDiscounts.remove (volume discount removal write)",
+  },
+  {
+    re: /["'`]?VolumeActivation["'`]?\s*[:=]/,
+    why: "raw VolumeActivation flag of the volume-discount feed (write)",
+  },
   { re: /VOLUME_DISCOUNT_DATA/, why: "volume-discount feed request type (write)" },
   {
     re: /\bSubmitVolumeDiscount(Request|Response)\b/,

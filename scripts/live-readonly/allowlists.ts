@@ -23,7 +23,8 @@ export const WRITE_NAMESPACE_READS: Readonly<Record<string, readonly string[]>> 
   rma: ["list", "get", "tryGet"],
   refunds: ["list", "get", "tryGet", "listRequests", "getRequestStatus"],
   // Get Volume Discount is a READ via PUT (contracts §22.1); update/previewUpdate submit the
-  // VOLUME_DISCOUNT_DATA feed and are in WRITE_METHOD_NAMES.
+  // VOLUME_DISCOUNT_DATA feed and are in WRITE_METHOD_NAMES; so are remove/previewRemove (the same
+  // feed with VolumeActivation False, contracts §22.5).
   volumeDiscounts: ["get", "tryGet"],
   // Shipping Label Service (contracts §23): buying or reprinting a label spends money, and even the
   // quote needs a real order number and is unverified, so the namespace may not be touched at all.
@@ -49,6 +50,9 @@ export const WRITE_METHOD_NAMES: ReadonlySet<string> = new Set([
   // Combined Active + quantity + price offer update (contracts §6.4): a live file may never name it.
   "updateOffers",
   "previewUpdateOffers",
+  // Volume-discount removal (contracts §22.5): VolumeActivation False through the feed.
+  "remove",
+  "previewRemove",
   "update",
   "previewUpdate",
   "submit",

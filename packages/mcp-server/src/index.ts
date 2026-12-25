@@ -47,6 +47,7 @@ export {
   type ServiceWriteKind,
   type ServiceWritePreviewRecord,
   type VolumeDiscountPreviewRecord,
+  type VolumeDiscountRemovalPreviewRecord,
   type ShippingLabelInputs,
   type ShippingLabelKind,
   type ShippingLabelPreviewRecord,
