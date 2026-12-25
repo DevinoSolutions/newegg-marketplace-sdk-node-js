@@ -3750,8 +3750,8 @@ always return an `EXPERIMENTAL` warning. MCP: `newegg_volume_discount_preview_re
 
 ### 22.6 Changing price and tiers together - write ORDER (`planVolumeDiscountReprice`)
 
-Operational facts **observed live on Newegg.ca** (owner operation, December 2026; the order rules below were not
-re-probed by this change, and `CT065` is not among the codes the official pages list - its meaning is taken from
+Operational facts **reported from live use of Newegg.ca by the account owner** (not re-probed by this change, so
+no probe date is cited; the order rules below rest on these reports, and `CT065` is not among the codes the official pages list - its meaning is taken from
 those observations, **ASSUMPTION**):
 
 - A volume discount has at most **3 tiers** with **absolute** per-unit prices (not percentages).
