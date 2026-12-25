@@ -18,6 +18,9 @@ export { createNeweggClient } from "./client/index.js";
 // Typed refusal of a second label purchase for an order (T-6212).
 export { LabelCreateGuardError } from "./shippinglabel/guard-error.js";
 
+// Pure planner for the safe write order when an item's price and volume discount change together.
+export { planVolumeDiscountReprice } from "./volume-discounts/reprice-plan.js";
+
 // Store implementations.
 export { InMemoryRateLimitStore } from "./rate-limit/index.js";
 export { InMemoryOperationStore } from "./operation-store/index.js";

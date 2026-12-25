@@ -1,5 +1,10 @@
 import { z } from "zod";
-import type { NormalizedVolumeDiscountUpdate, VolumeDiscountUpdateOrNormalized } from "../types.js";
+import type {
+  NormalizedVolumeDiscountRemoval,
+  NormalizedVolumeDiscountUpdate,
+  VolumeDiscountRemovalOrNormalized,
+  VolumeDiscountUpdateOrNormalized,
+} from "../types.js";
 import { NeweggValidationError, type NeweggValidationIssue } from "../errors/index.js";
 import { parseOrThrow } from "../inventory/validate.js";
 import {
@@ -141,6 +146,91 @@ export function volumeDiscountWarnings(items: NormalizedVolumeDiscountUpdate[]):
         "shipping only to match or beat the previous tier's for the buyer (Default/Free valid, " +
         "Default/Free/Default invalid), yet a live feed with Free then Default was accepted; " +
         "Newegg may reject a mixed set with CT063.",
+    );
+  }
+  return warnings;
+}
+
+const removalSchema = z
+  .strictObject({
+    neweggItemNumber: z.string().min(1).optional(),
+    sellerPartNumber: z.string().min(1).max(SELLER_PART_NUMBER_MAX_LENGTH).optional(),
+  })
+  .refine((v) => v.neweggItemNumber !== undefined || v.sellerPartNumber !== undefined, {
+    message: "At least one identifier is required: neweggItemNumber or sellerPartNumber.",
+  });
+
+const removalsSchema = z.array(removalSchema).min(1);
+
+/** Drops the `inputIndex` the strict schema would reject so a preview's output round-trips. */
+function stripNormalizedRemovalFields(item: VolumeDiscountRemovalOrNormalized): unknown {
+  if (typeof item !== "object" || item === null) return item;
+  const { inputIndex: _inputIndex, ...rest } = item as unknown as Record<string, unknown>;
+  return rest;
+}
+
+/**
+ * Validates and normalizes volume-discount removals (contracts §22.5): at least one identifier per
+ * item (seller part number <= 40 characters), no duplicate item in one call, unknown keys (such as
+ * `tiers`) rejected.
+ */
+export function normalizeVolumeDiscountRemovals(
+  inputs: VolumeDiscountRemovalOrNormalized[],
+): NormalizedVolumeDiscountRemoval[] {
+  const parsed = parseOrThrow(
+    removalsSchema,
+    inputs.map(stripNormalizedRemovalFields),
+    "volumeDiscounts.remove input validation failed.",
+  );
+  const issues: NeweggValidationIssue[] = [];
+  const seen = new Map<string, number>();
+  parsed.forEach((item, index) => {
+    for (const key of [
+      item.neweggItemNumber === undefined ? undefined : `n:${item.neweggItemNumber.toUpperCase()}`,
+      item.sellerPartNumber === undefined ? undefined : `s:${item.sellerPartNumber.toUpperCase()}`,
+    ]) {
+      if (key === undefined) continue;
+      const first = seen.get(key);
+      if (first !== undefined && first !== index) {
+        issues.push({
+          path: `[${index}]`,
+          message: `Duplicate item (first occurrence at index ${first}).`,
+          inputIndex: index,
+        });
+      } else {
+        seen.set(key, index);
+      }
+    }
+  });
+  if (issues.length > 0) {
+    throw new NeweggValidationError("Invalid volume-discount removal input.", issues);
+  }
+  return parsed.map((item, inputIndex) => {
+    const out: NormalizedVolumeDiscountRemoval = { inputIndex };
+    if (item.neweggItemNumber !== undefined) out.neweggItemNumber = item.neweggItemNumber;
+    if (item.sellerPartNumber !== undefined) out.sellerPartNumber = item.sellerPartNumber;
+    return out;
+  });
+}
+
+/** Non-blocking notes for a removal, shared by preview and remove. */
+export function volumeDiscountRemovalWarnings(items: NormalizedVolumeDiscountRemoval[]): string[] {
+  const warnings = [
+    "EXPERIMENTAL: removal sends VolumeActivation False through the VOLUME_DISCOUNT_DATA feed as the " +
+      "official Volume Discount Feed page documents it; it has not been live-verified on Newegg.ca " +
+      "(contracts §22.5). Poll the feed result and confirm with volumeDiscounts.tryGet.",
+    "Removal clears EVERY tier of the item. Like a tier write it can take about 11-16 minutes to " +
+      "become readable; a price cut below the old first tier is refused with CT065 until the removal " +
+      "is live (see planVolumeDiscountReprice).",
+  ];
+  const onlyItemNumber = items.filter(
+    (item) => item.neweggItemNumber !== undefined && item.sellerPartNumber === undefined,
+  ).length;
+  if (onlyItemNumber > 0) {
+    warnings.push(
+      `${onlyItemNumber} item(s) give only a neweggItemNumber. SellerPartNumber is listed as ` +
+        "required in the feed page's attribute table although its examples omit it; supply both " +
+        "identifiers if Newegg rejects the item.",
     );
   }
   return warnings;

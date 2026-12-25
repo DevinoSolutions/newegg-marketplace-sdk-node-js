@@ -15,6 +15,7 @@ import type {
   InventoryUpdateStrategy,
   NormalizedCreateListing,
   NormalizedPriceUpdate,
+  NormalizedVolumeDiscountRemoval,
   NormalizedVolumeDiscountUpdate,
   ProcessRmaInput,
   RejectRmaInput,
@@ -60,6 +61,15 @@ export interface ListingPreviewRecord extends PreviewRecordBase {
 export interface VolumeDiscountPreviewRecord extends PreviewRecordBase {
   readonly kind: "volumeDiscountUpdate";
   readonly items: NormalizedVolumeDiscountUpdate[];
+}
+
+/**
+ * A stored volume-discount removal (contracts §22.5, EXPERIMENTAL). The item identifiers here are
+ * authoritative at apply time.
+ */
+export interface VolumeDiscountRemovalPreviewRecord extends PreviewRecordBase {
+  readonly kind: "volumeDiscountRemove";
+  readonly items: NormalizedVolumeDiscountRemoval[];
 }
 
 /**
@@ -139,6 +149,7 @@ export type PreviewRecord =
   | ListingPreviewRecord
   | PricePreviewRecord
   | VolumeDiscountPreviewRecord
+  | VolumeDiscountRemovalPreviewRecord
   | ServiceWritePreviewRecord
   | ShippingLabelPreviewRecord;
 

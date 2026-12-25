@@ -2,7 +2,11 @@ import { randomUUID } from "node:crypto";
 import type {
   FeedSubmission,
   GetVolumeDiscountInput,
+  NormalizedVolumeDiscountRemoval,
+  NormalizedVolumeDiscountUpdate,
   RequestOptions,
+  VolumeDiscountRemovalOrNormalized,
+  VolumeDiscountRemovalPreview,
   VolumeDiscountSnapshot,
   VolumeDiscountUpdateOrNormalized,
   VolumeDiscountUpdatePreview,
@@ -15,6 +19,7 @@ import { SUBMIT_FEED_PATH, submitLedgeredFeedChunk } from "../feeds/submit-core.
 import {
   assertVolumeDiscountWriteSupported,
   buildVolumeDiscountEnvelope,
+  buildVolumeDiscountRemovalEnvelope,
   getVolumeDiscountPlatform,
   parseVolumeDiscount,
   volumeDiscountReadRequest,
@@ -27,7 +32,12 @@ import {
   VOLUME_DISCOUNT_FEED_REQUEST_TYPE,
   VOLUME_DISCOUNT_NOT_FOUND_ERROR_CODES,
 } from "./constants.js";
-import { normalizeVolumeDiscountUpdates, volumeDiscountWarnings } from "./validate.js";
+import {
+  normalizeVolumeDiscountRemovals,
+  normalizeVolumeDiscountUpdates,
+  volumeDiscountRemovalWarnings,
+  volumeDiscountWarnings,
+} from "./validate.js";
 
 function toList<T>(input: T | T[]): T[] {
   return Array.isArray(input) ? input : [input];
@@ -35,9 +45,10 @@ function toList<T>(input: T | T[]): T[] {
 
 /**
  * Volume discounts (contracts §22). `get`/`tryGet` are Get Volume Discount, a READ although sent
- * as `PUT`. `update` is the ONLY write: it submits the `VOLUME_DISCOUNT_DATA` feed through the
- * shared ledgered feed machinery (ADR 0004) and nothing else. The direct Submit Volume Discount
- * endpoint is never called (it errors on Newegg.ca, §22.2).
+ * as `PUT`. `update` and `remove` are the only writes: both submit the `VOLUME_DISCOUNT_DATA` feed
+ * through the shared ledgered feed machinery (ADR 0004); `remove` (EXPERIMENTAL) sends
+ * `VolumeActivation` `False`. The direct Submit Volume Discount endpoint is never called (it errors
+ * on Newegg.ca, §22.2).
  */
 export class VolumeDiscountsApiImpl implements VolumeDiscountsApi {
   readonly #http: NeweggHttpClient;
@@ -125,8 +136,55 @@ export class VolumeDiscountsApiImpl implements VolumeDiscountsApi {
   ): Promise<FeedSubmission> {
     const { marketplace } = this.#http.config;
     assertVolumeDiscountWriteSupported(getVolumeDiscountPlatform(marketplace));
-    const correlationId = options.correlationId ?? randomUUID();
     const items = normalizeVolumeDiscountUpdates(toList(input));
+    return this.#submitChunks(
+      items,
+      buildVolumeDiscountEnvelope,
+      volumeDiscountWarnings(items),
+      options,
+    );
+  }
+
+  previewRemove(
+    input: VolumeDiscountRemovalOrNormalized | VolumeDiscountRemovalOrNormalized[],
+  ): VolumeDiscountRemovalPreview {
+    const { marketplace } = this.#http.config;
+    assertVolumeDiscountWriteSupported(getVolumeDiscountPlatform(marketplace));
+    const items = normalizeVolumeDiscountRemovals(toList(input));
+    const chunks = chunk(items, VOLUME_DISCOUNT_FEED_MAX_RECORDS);
+    return {
+      marketplace,
+      items,
+      itemCount: items.length,
+      chunkCount: chunks.length,
+      warnings: volumeDiscountRemovalWarnings(items),
+      envelopes: chunks.map(buildVolumeDiscountRemovalEnvelope),
+    };
+  }
+
+  async remove(
+    input: VolumeDiscountRemovalOrNormalized | VolumeDiscountRemovalOrNormalized[],
+    options: RequestOptions = {},
+  ): Promise<FeedSubmission> {
+    const { marketplace } = this.#http.config;
+    assertVolumeDiscountWriteSupported(getVolumeDiscountPlatform(marketplace));
+    const items = normalizeVolumeDiscountRemovals(toList(input));
+    return this.#submitChunks(
+      items,
+      buildVolumeDiscountRemovalEnvelope,
+      volumeDiscountRemovalWarnings(items),
+      options,
+    );
+  }
+
+  /** Chunks `items` and submits each chunk through the shared ledgered feed machinery (ADR 0004). */
+  async #submitChunks<T extends NormalizedVolumeDiscountUpdate | NormalizedVolumeDiscountRemoval>(
+    items: T[],
+    buildEnvelope: (chunkItems: T[]) => unknown,
+    warnings: string[],
+    options: RequestOptions,
+  ): Promise<FeedSubmission> {
+    const correlationId = options.correlationId ?? randomUUID();
     const chunks = chunk(items, VOLUME_DISCOUNT_FEED_MAX_RECORDS);
     const feeds: FeedSubmission["feeds"] = [];
     const itemAssignments: FeedSubmission["itemAssignments"] = [];
@@ -134,7 +192,7 @@ export class VolumeDiscountsApiImpl implements VolumeDiscountsApi {
 
     for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex++) {
       const chunkItems = chunks[chunkIndex] ?? [];
-      const bodyText = JSON.stringify(buildVolumeDiscountEnvelope(chunkItems));
+      const bodyText = JSON.stringify(buildEnvelope(chunkItems));
       const { job, rateLimit: chunkRate } = await submitLedgeredFeedChunk({
         http: this.#http,
         path: `${this.#http.adapter.prefix}${SUBMIT_FEED_PATH}`,
@@ -151,13 +209,6 @@ export class VolumeDiscountsApiImpl implements VolumeDiscountsApi {
       }
       rateLimit = chunkRate ?? rateLimit;
     }
-    return {
-      feeds,
-      deduplicatedItemCount: 0,
-      itemAssignments,
-      warnings: volumeDiscountWarnings(items),
-      correlationId,
-      rateLimit,
-    };
+    return { feeds, deduplicatedItemCount: 0, itemAssignments, warnings, correlationId, rateLimit };
   }
 }

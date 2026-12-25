@@ -45,6 +45,8 @@ import {
   volumeDiscountGetTool,
   createVolumeDiscountPreviewTool,
   volumeDiscountApplyTool,
+  createVolumeDiscountRemovePreviewTool,
+  volumeDiscountRemoveApplyTool,
   feedResultTool,
   feedStatusInputSchema,
   feedStatusTool,
@@ -284,6 +286,7 @@ export function enabledToolNames(config: McpServerConfig): string[] {
   names.push(TOOL_NAMES.volumeDiscountGet);
   if (config.allowWrites) {
     names.push(TOOL_NAMES.volumeDiscountPreviewUpdate, TOOL_NAMES.volumeDiscountApplyUpdate);
+    names.push(TOOL_NAMES.volumeDiscountPreviewRemove, TOOL_NAMES.volumeDiscountApplyRemove);
   }
   // Price updates: BOTH the preview and the apply tool exist only with writes enabled.
   if (config.allowWrites) {
@@ -484,6 +487,8 @@ export function buildMcpServer(deps: ServerDeps): McpServer {
   if (config.allowWrites) {
     registerToolDefinition(server, createVolumeDiscountPreviewTool(config), ctx);
     registerToolDefinition(server, volumeDiscountApplyTool, ctx);
+    registerToolDefinition(server, createVolumeDiscountRemovePreviewTool(config), ctx);
+    registerToolDefinition(server, volumeDiscountRemoveApplyTool, ctx);
   }
   if (config.allowWrites) {
     registerToolDefinition(server, createPricingPreviewTool(config), ctx);

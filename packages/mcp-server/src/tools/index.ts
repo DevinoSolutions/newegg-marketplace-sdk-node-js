@@ -72,6 +72,10 @@ export {
 export { createListingPreviewTool, listingApplyTool } from "./listings.js";
 export { volumeDiscountGetTool } from "./volume-discount-get.js";
 export {
+  createVolumeDiscountRemovePreviewTool,
+  volumeDiscountRemoveApplyTool,
+} from "./volume-discount-remove.js";
+export {
   createVolumeDiscountPreviewTool,
   volumeDiscountApplyTool,
 } from "./volume-discount-write.js";

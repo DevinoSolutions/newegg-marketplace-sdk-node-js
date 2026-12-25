@@ -392,6 +392,19 @@ const TABLE: Mapping[] = [
     sdk: ret("volumeDiscounts", "previewUpdate"),
     omit: { envelopes: FEED_ENVELOPES },
   },
+  {
+    tool: "newegg_volume_discount_apply_remove",
+    sdk: ret("volumeDiscounts", "remove"),
+    omit: {
+      feeds: "Exposed as `feedJobs` (mapped feed by feed).",
+      deduplicatedItemCount: "Always 0 for volume discounts (nothing is de-duplicated).",
+    },
+  },
+  {
+    tool: "newegg_volume_discount_preview_remove",
+    sdk: ret("volumeDiscounts", "previewRemove"),
+    omit: { envelopes: FEED_ENVELOPES },
+  },
 
   // ---- writes: RMA / refund / shipping label (shared service-write envelopes) ----
   {

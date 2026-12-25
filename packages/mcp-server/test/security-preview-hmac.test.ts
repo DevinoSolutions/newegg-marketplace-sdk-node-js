@@ -347,6 +347,24 @@ describe("the MAC ignores object key order (T-6215)", () => {
     ).toBe(false);
   });
 
+  it("volume-discount removal items verify when untouched; a swapped item or a different kind does not", () => {
+    const items = [
+      { inputIndex: 0, neweggItemNumber: "9SIAFAKE0000001", sellerPartNumber: "FAKE-SKU-1" },
+    ];
+    const hash = hashItemsPreview(seal, "volumeDiscountRemove", "ca", items as never);
+    const record = (kind: string, recordItems: unknown): PreviewRecord =>
+      ({ ...base, kind, hash, items: recordItems }) as PreviewRecord;
+    expect(previewHashMatches(key, record("volumeDiscountRemove", items))).toBe(true);
+    expect(
+      previewHashMatches(
+        key,
+        record("volumeDiscountRemove", [{ ...items[0], neweggItemNumber: "9SIAFAKE0000002" }]),
+      ),
+    ).toBe(false);
+    // The kind is part of the MAC: a removal record cannot be replayed as an update record.
+    expect(previewHashMatches(key, record("volumeDiscountUpdate", items))).toBe(false);
+  });
+
   it("treats an absent property like JSON does, and keeps a null distinct", () => {
     const hash = hashServicePreview(seal, "courtesyRefundIssue", "ca", { amount: 5 }, 500);
     const record = (recordInput: unknown): PreviewRecord =>

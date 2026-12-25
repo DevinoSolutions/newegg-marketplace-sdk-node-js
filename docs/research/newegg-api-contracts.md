@@ -3505,7 +3505,8 @@ Quantity-tier pricing ("buy 5+ at X, 10+ at Y") per item. Sources (read 2026-10-
 `VOLUME_DISCOUNT_DATA` data feed (§22.3).
 
 The SDK surface is `client.volumeDiscounts` (`get`, `tryGet` = reads; `previewUpdate`, `update` = the feed
-write). Platform differences (URL prefix, whether the feed write is verified) live in
+write; `previewRemove`, `remove` = the EXPERIMENTAL feed removal, §22.5) plus the pure planner
+`planVolumeDiscountReprice` (§22.6). Platform differences (URL prefix, whether the feed write is verified) live in
 `packages/sdk/src/platform/volume-discount.ts` (ADR 0002).
 
 ### 22.1 Get Volume Discount (READ, via PUT)
@@ -3635,7 +3636,8 @@ minutes, and the feed result was a `ProcessingReport` with `OriginalMessageType:
 SDK behaviour on top of the wire:
 
 - An update **replaces the item's whole discount** (it sends `VolumeActivation: "True"` with the full tier set).
-  Removing a discount (`VolumeActivation: "False"`) is not implemented - **ASSUMPTION** about its feed form.
+  Removing a discount (`VolumeActivation: "False"`) is a separate, EXPERIMENTAL call (§22.5); `update` never
+  emits `"False"`.
 - Prices are rounded to the cent and serialised with two decimals; priorities are assigned from array order.
 - Feeds are chunked at 10,000 items - **ASSUMPTION** (the generic feed record limit of §7.4; no volume-discount
   specific limit is documented).
@@ -3657,13 +3659,122 @@ Writes are enabled only for the Canadian marketplace, the only one verified live
 **ASSUMPTIONs (unverified, retire with a live probe or the official doc):**
 
 - The US and B2B `VOLUME_DISCOUNT_DATA` feed (envelope and acceptance) - only Newegg.ca was exercised.
-- `VolumeActivation: "False"` removal through the feed, and a feed that omits `NeweggItemNumber` (only seller part
-  number) - both identifiers were sent in the live feed.
+- `VolumeActivation: "False"` removal through the feed: the SHAPE is documented (§22.5) but was never sent to a
+  live account - **ASSUMPTION** that Newegg.ca accepts and applies it. A feed that omits `NeweggItemNumber` (only
+  seller part number) is likewise unproven for the update path - both identifiers were sent in the live feed.
 - That feed-level errors for `CT058` to `CT066` appear in the feed `ProcessingReport` result with the codes listed
   in 22.2 (only the success report was observed).
-- The 10,000-item feed chunk size (22.3) and the 100 requests/hour limit applying to the feed path.
+- The 10,000-item feed chunk size (22.3). The feed page states its own limit of **1000 requests/hour** (read
+  2026-12-25, §22.5); the 100/hour of §22.1 and §22.2 belongs to the direct endpoints.
 - The upper bound of 99999.99 on `sellingPrice` and 1,000,000 on `quantity` are SDK sanity limits, not documented.
 - The read's behaviour for a deactivated item or for an item the seller does not own (assumed `CT001`/`CT060`).
+
+### 22.5 Removing a volume discount (EXPERIMENTAL; `VolumeActivation: "False"`)
+
+**What the official docs say** (all read 2026-12-25):
+
+- Volume Discount Feed (the SDK's write path) -
+  <https://developer.newegg.com/newegg_marketplace_api/datafeed_management/submit_feed/volume_discount_feed/>
+  ("Last updated: October 15, 2018"): "Batch add/update/remove items for Volume Discount program."
+  `POST {prefix}datafeedmgmt/feeds/submitfeed?sellerid=…&requesttype=VOLUME_DISCOUNT_DATA` for Newegg.com,
+  Newegg Business and Newegg.ca; **rate limit 1000 requests/hour**. `VolumeActivation` (required, string):
+  "True: Add items to Volume Discount Or update existing items in program. **False: Remove items from Volume
+  Discount program.**" Its XML request example carries removal items with **no `DiscountSetting`** in three
+  identifier variants: `SellerPartNumber` + `NeweggItemNumber`, `SellerPartNumber` only, and
+  `NeweggItemNumber` only, each followed by `<VolumeActivation>False</VolumeActivation>`. The same example
+  mixes `True` and `False` items in one file. The attribute table marks `SellerPartNumber` as required
+  although its own examples omit it (**ASSUMPTION**: the table is stale; the SDK warns when only the Newegg item
+  number is given and the owner can supply both).
+- Direct endpoint (not used, §22.2) -
+  <https://developer.newegg.com/newegg_marketplace_api/item_management/volume_discount_creation_update-removal/>
+  ("Last updated: October 15, 2018"): "VolumeActivation … True: Create or update volume discount, False: Delete
+  volume discount". The endpoint is the one that returns HTTP 500 on Newegg.ca (§22.2), so it is not an
+  alternative.
+- Request schema `SubmitVolumeDiscountRequest.xsd` (the direct endpoint's, linked from the page above):
+  `VolumeActivation` is a required `xs:boolean`; `DiscountSetting` is `minOccurs="0"`, i.e. optional, which is
+  consistent with a removal that sends no tiers. The same XSD allows `Tier maxOccurs="3"` with `Priority`
+  1-5, `Quantity` 2-99999 and `SellingPrice` > 0 with two decimals, at most 99999.99 (the Priority range
+  contradicts the three-tier limit; the SDK uses 1-3).
+- Seller Portal "Create Volume Discount" article (Updated February 25, 2026) -
+  <https://sellerportal.newegg.com/selleracademy/knowledge-base/create-volume-discount/>: removal exists in the
+  portal (single and batch "Remove discount" with a reason note) and in the batch template, whose "Activation"
+  column means "If True add or update item(s) volume discount. If False, remove item(s) existing volume
+  discount." Saves "may take up to 15 minutes to sync".
+- There is **no separate delete endpoint** and no documented "empty tier list" form: removal is exactly
+  `VolumeActivation: False`. Submitting `True` with an empty `DiscountSetting` is not documented and is not
+  emitted (the SDK requires 1-3 tiers for `update`).
+
+**Wire shape sent by `client.volumeDiscounts.remove`** (fictional ids; same `submitfeed` call, envelope header and
+ledger as §22.3, one `ItemVolumeDiscountInfo` per item, identifiers exactly as given):
+
+```json
+{
+  "NeweggEnvelope": {
+    "Header": { "DocumentVersion": "1.0" },
+    "MessageType": "VolumeDiscount",
+    "Message": {
+      "VolumeDiscountList": {
+        "ItemVolumeDiscountInfo": [
+          {
+            "SellerPartNumber": "FAKE-SKU-1",
+            "NeweggItemNumber": "9SIAFAKE0000001",
+            "VolumeActivation": "False"
+          }
+        ]
+      }
+    }
+  }
+}
+```
+
+The JSON rendering (string `"False"`, capitalised like the verified `"True"` of §22.3) is derived from the XML
+example and the verified update envelope. It was **not** sent to Newegg in this change (repo hard rule 2: no write
+against the real account without explicit authorization).
+
+SDK behaviour: `previewRemove` is offline and returns exactly the envelopes `remove` submits; both require one of
+`neweggItemNumber` / `sellerPartNumber` (seller part number <= 40 characters), reject duplicates and unknown keys
+(a `tiers` key is refused so an update cannot be mistaken for a removal), are Newegg.ca only
+(`UnsupportedMarketplaceOperationError` elsewhere, as §22.4), chunk at 10,000 items (**ASSUMPTION**, as §22.3) and
+always return an `EXPERIMENTAL` warning. MCP: `newegg_volume_discount_preview_remove` /
+`newegg_volume_discount_apply_remove`, registered only with `NEWEGG_MCP_ALLOW_WRITES=true`, preview then apply
+(ADR 0005), the apply tool takes only the `previewId`.
+
+**ASSUMPTIONs (unverified until a live probe is authorised):**
+
+- That Newegg.ca accepts `VolumeActivation: "False"` with only identifiers through `VOLUME_DISCOUNT_DATA`, reaches
+  `FINISHED` with `SuccessCount 1`, and removes every tier.
+- The `ProcessingReport` outcome for an item that has no discount (error code and whether it counts as success).
+- That a removal becomes readable (`tryGet` -> `undefined`, i.e. `CT060`) after the same ~11-16 minute lag as a
+  tier write (§22.1, §22.6).
+- Mixing `True` and `False` items in one feed (the docs example does); the SDK never mixes them.
+
+### 22.6 Changing price and tiers together - write ORDER (`planVolumeDiscountReprice`)
+
+Operational facts **reported from live use of Newegg.ca by the account owner** (not re-probed by this change, so
+no probe date is cited; the order rules below rest on these reports, and `CT065` is not among the codes the official pages list - its meaning is taken from
+those observations, **ASSUMPTION**):
+
+- A volume discount has at most **3 tiers** with **absolute** per-unit prices (not percentages).
+- A tier write takes about **11-16 minutes** to become readable (the first probe of §22.1 saw 13; the portal says "up
+  to 15 minutes").
+- Writing a selling price **at or below the item's existing first tier** is refused with **`CT065`** until the new
+  tiers are live. The documented rule "regular selling price > tier-1" (§22.2, `CT062` for the tier write) is the
+  same constraint seen from the other side.
+
+Consequently the safe sequence, implemented as the pure function
+`planVolumeDiscountReprice({ oldPrice, oldTiers, newPrice, newTiers })` (no network, no clock, input untouched):
+
+| Direction       | Steps                                                                                                                                                                     | Why                                                                                                                                                                                                  |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Price **cut**   | tiers (or the removal) first; then, **only if** the old discount exists and `newPrice <= old tier 1`, wait 11-16 min until `tryGet` returns the new tiers; then the price | the old tier 1 blocks a lower price (`CT065`); the new tiers sit below the new price, hence below the old one (`CT062` satisfied)                                                                    |
+| Price **raise** | price first; then the tiers (or the removal)                                                                                                                              | old tiers stay valid under a higher price; new tiers are checked against the price already live, so a new tier at or above the OLD price needs the price confirmed live first (flagged as a warning) |
+| Unchanged       | tier step only, if the tiers differ                                                                                                                                       | nothing to order                                                                                                                                                                                     |
+
+The new tiers must satisfy the tier rules of §22.4 and tier 1 must be strictly below the **new** price, otherwise
+the planner throws `NeweggValidationError` (for example a cut that leaves the unchanged old tiers at or above the
+new price). A step list can be empty (nothing to change). The planner only orders the steps: it never calls
+Newegg, never sleeps, and a "write" step is carried out by the caller with `volumeDiscounts.update` /
+`volumeDiscounts.remove` / `pricing.update` under the usual write gates (hard rules 1, 2 and 5).
 
 ## 23. Shipping Label Service — estimate, create and reprint
 

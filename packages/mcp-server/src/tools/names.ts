@@ -64,6 +64,8 @@ export const TOOL_NAMES = {
   volumeDiscountGet: "newegg_volume_discount_get",
   volumeDiscountPreviewUpdate: "newegg_volume_discount_preview_update",
   volumeDiscountApplyUpdate: "newegg_volume_discount_apply_update",
+  volumeDiscountPreviewRemove: "newegg_volume_discount_preview_remove",
+  volumeDiscountApplyRemove: "newegg_volume_discount_apply_remove",
 } as const;
 
 export type ToolName = (typeof TOOL_NAMES)[keyof typeof TOOL_NAMES];
